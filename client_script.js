@@ -1,6 +1,8 @@
 /**
  * Universal Brand Catalog Client Script
  * 
+ * Connected to live Render Gateway: https://cartbridge-0b0a.onrender.com
+ * 
  * Usage:
  *   node client_script.js <brand_url>
  * 
@@ -12,8 +14,8 @@
 const https = require('https');
 const http = require('http');
 
-// Change this to your deployed Render URL once deployed (e.g. "https://your-service.onrender.com")
-const API_BASE = process.env.API_BASE_URL || 'http://localhost:3000';
+// Configured with your live Render deployment by default
+const API_BASE = process.env.API_BASE_URL || 'https://cartbridge-0b0a.onrender.com';
 
 function get(endpoint) {
     return new Promise((resolve, reject) => {
@@ -42,13 +44,13 @@ async function run(inputUrl) {
     }
 
     console.log(`\n======================================================`);
-    console.log(` Querying Brand URL: ${inputUrl}`);
-    console.log(` Connected to API Gateway: ${API_BASE}`);
+    console.log(` Target Brand URL: ${inputUrl}`);
+    console.log(` Live Gateway API: ${API_BASE}`);
     console.log(`======================================================\n`);
 
     // 1. If it's a specific product URL, fetch that product directly
     if (inputUrl.includes('/product-detail/')) {
-        console.log('Fetching Product Details...');
+        console.log('Fetching Product Details from Render Gateway...');
         const res = await get(`/api/product?url=${encodeURIComponent(inputUrl)}`);
         if (res.status === 'success' && res.data) {
             const p = res.data;
@@ -84,7 +86,7 @@ async function run(inputUrl) {
         });
     }
 
-    console.log('\n Done! All live data retrieved with just the URL.');
+    console.log('\n Done! All live data retrieved via Render with just the URL.');
 }
 
 const targetUrl = process.argv[2];
