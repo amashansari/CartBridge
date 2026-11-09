@@ -1,0 +1,21 @@
+{
+  "name": "cart-bridge",
+  "version": "1.0.0",
+  "description": "Universal Multi-Brand E-Commerce Catalog Gateway for Render & Shopify",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": [
+    "cartbridge",
+    "shopify",
+    "catalog",
+    "gateway",
+    "api"
+  ],
+  "author": "Amash Ansari",
+  "license": "ISC"
+}

@@ -1,0 +1,99 @@
+/**
+ * Multi-Brand Homepage Service
+ * Aggregates banners, categories, and trending products for any store URL.
+ */
+
+const { dynamicApiRequest, CDN } = require('./client');
+const { getCategories } = require('./categories');
+
+function normalizeProduct(raw) {
+    const basicPrice = Number(raw.basicPrice) || 0;
+    const oldPrice = Number(raw.oldPrice) || 0;
+    const discount = oldPrice > basicPrice ? Math.round(((oldPrice - basicPrice) / oldPrice) * 100) : 0;
+
+    return {
+        id: raw.id,
+        name: raw.productName,
+        slug: raw.siteSlug,
+        price: basicPrice,
+        compare_at_price: oldPrice,
+        discount_percent: discount,
+        image_url: raw.image ? `${CDN.PRODUCT_LG}${raw.image}` : null,
+        sizes: (raw.sizes || []).map(s => s.size).filter(Boolean),
+        category_id: raw.categoryId,
+        in_stock: raw.stock !== 0
+    };
+}
+
+async function getBanners(storeUrl = 'https://shoegasm.in') {
+    const res = await dynamicApiRequest(storeUrl, 'home/slider', {}, true);
+    const rawSliders = res.data?.data?.web_slider || [];
+
+    return rawSliders.map(s => ({
+        title: s.title || null,
+        image_url: s.image ? `${CDN.BANNER}${s.image}` : null,
+        link: s.link || null
+    }));
+}
+
+async function getStoreInfo(storeUrl = 'https://shoegasm.in') {
+    const res = await dynamicApiRequest(storeUrl, 'home/site-info', {}, true);
+    const vendor = res.data?.data?.vendor || {};
+
+    return {
+        vendor_id: vendor.vendor_id || null,
+        store_name: vendor.store_name || null,
+        logo_url: vendor.logo ? `${CDN.LOGO}${vendor.logo}` : null
+    };
+}
+
+async function getFeaturedProducts(storeUrl = 'https://shoegasm.in', limit = 8) {
+    const res = await dynamicApiRequest(storeUrl, 'category-products', {
+        page: 1,
+        per_page: limit,
+        pinStatus: 1,
+        with_count: 0
+    }, true);
+
+    const rawList = res.data?.data || [];
+    return rawList.map(normalizeProduct);
+}
+
+async function getNewArrivals(storeUrl = 'https://shoegasm.in', limit = 8) {
+    const res = await dynamicApiRequest(storeUrl, 'category-products', {
+        page: 1,
+        per_page: limit,
+        orderBy: 'new',
+        with_count: 0
+    }, true);
+
+    const rawList = res.data?.data || [];
+    return rawList.map(normalizeProduct);
+}
+
+async function getHomePageData(storeUrl = 'https://shoegasm.in') {
+    const [store, banners, allCategories, featuredProducts, newArrivals] = await Promise.all([
+        getStoreInfo(storeUrl),
+        getBanners(storeUrl),
+        getCategories(storeUrl),
+        getFeaturedProducts(storeUrl, 8),
+        getNewArrivals(storeUrl, 8)
+    ]);
+
+    return {
+        store,
+        banners,
+        featured_categories: allCategories.slice(0, 10),
+        featured_products: featuredProducts,
+        new_arrivals: newArrivals
+    };
+}
+
+module.exports = {
+    getHomePageData,
+    getBanners,
+    getStoreInfo,
+    getFeaturedProducts,
+    getNewArrivals,
+    normalizeProduct
+};

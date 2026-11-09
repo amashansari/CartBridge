@@ -1,0 +1,95 @@
+/**
+ * Multi-Brand Category Products Service
+ * Fetches products for a category for any store URL.
+ */
+
+const { dynamicApiRequest } = require('./client');
+const { getCategories } = require('./categories');
+const { normalizeProduct } = require('./home');
+
+// Cache categories per store domain
+const categoryCache = new Map();
+
+async function getCachedCategories(storeUrl) {
+    const cached = categoryCache.get(storeUrl);
+    if (cached && (Date.now() - cached.time < 60 * 60 * 1000)) {
+        return cached.data;
+    }
+    const data = await getCategories(storeUrl);
+    categoryCache.set(storeUrl, { data, time: Date.now() });
+    return data;
+}
+
+/**
+ * Fetches products belonging to a specific category in any store.
+ */
+async function getProductsByCategory(storeUrl = 'https://shoegasm.in', categorySlugOrId, options = {}) {
+    const page = Math.max(1, parseInt(options.page, 10) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(options.limit || options.per_page, 10) || 20));
+    const sort = options.sort || options.orderby || 'new';
+
+    const allCategories = await getCachedCategories(storeUrl);
+
+    let matchedCategory = null;
+
+    if (!isNaN(categorySlugOrId)) {
+        const idNum = parseInt(categorySlugOrId, 10);
+        matchedCategory = allCategories.find(c => c.id === idNum);
+    } else {
+        const cleanSlug = categorySlugOrId.trim().toLowerCase();
+        matchedCategory = allCategories.find(c => c.slug.toLowerCase() === cleanSlug);
+    }
+
+    if (!matchedCategory) {
+        throw new Error(`Category not found for identifier: "${categorySlugOrId}" in store ${storeUrl}`);
+    }
+
+    const payload = {
+        slug: [matchedCategory.slug],
+        category_type: [matchedCategory.type || 'category'],
+        page,
+        per_page: limit,
+        orderby: sort,
+        with_count: 1
+    };
+
+    if (options.minPrice !== undefined && options.minPrice !== '') {
+        payload.min_price = Number(options.minPrice);
+    }
+    if (options.maxPrice !== undefined && options.maxPrice !== '') {
+        payload.max_price = Number(options.maxPrice);
+    }
+    if (options.search) {
+        payload.search_key = options.search;
+    }
+
+    const response = await dynamicApiRequest(storeUrl, 'category-products', payload, true);
+
+    if (!response.data) {
+        throw new Error(`Failed to fetch category products (HTTP ${response.status})`);
+    }
+
+    const rawList = response.data.data || [];
+    const products = rawList.map(normalizeProduct);
+
+    return {
+        store_url: storeUrl,
+        category: {
+            id: matchedCategory.id,
+            name: matchedCategory.name,
+            slug: matchedCategory.slug,
+            image_url: matchedCategory.image_url
+        },
+        pagination: {
+            page,
+            limit,
+            total_in_stock: response.data.in_stock_count ?? response.data.total_product ?? products.length,
+            has_more: products.length >= limit
+        },
+        products
+    };
+}
+
+module.exports = {
+    getProductsByCategory
+};
