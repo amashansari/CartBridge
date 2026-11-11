@@ -1,7 +1,8 @@
 {% comment %}
-  CartBridge On-Demand Live Catalog Section
-  Dynamically loads Categories, Search, Paginated Products, and Just-In-Time Checkout
-  directly from your CartBridge Render API whenever a customer visits your store.
+  CartBridge Option A — Zero-Storage Live Catalog & Draft Order Checkout Section
+  - Dynamically fetches Categories, Search, Banners & Paginated Products from CartBridge API
+  - Maintains customer cart locally in browser sessionStorage (zero products stored in Shopify)
+  - Redirects Add to Cart / Buy Now directly to Shopify Draft Order `invoice_url` checkout
 {% endcomment %}
 
 <section id="cb-catalog-{{ section.id }}" class="cb-catalog-wrapper">
@@ -42,7 +43,7 @@
       display: block;
     }
 
-    /* Top Controls: Search & Sort */
+    /* Top Controls: Search, Sort & Cart Button */
     .cb-toolbar {
       display: flex;
       flex-wrap: wrap;
@@ -80,6 +81,7 @@
 
     .cb-sort-wrap {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 10px;
     }
@@ -94,6 +96,28 @@
     .cb-count-badge {
       font-size: 13px;
       color: #6b7280;
+    }
+    .cb-cart-trigger {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 10px 16px;
+      background: #111827;
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .cb-cart-trigger:hover { background: #374151; }
+    .cb-cart-pill {
+      background: #fff;
+      color: #111827;
+      border-radius: 999px;
+      padding: 1px 7px;
+      font-size: 12px;
+      font-weight: 700;
     }
 
     /* Categories Strip */
@@ -264,7 +288,7 @@
       display: none;
       align-items: center;
       justify-content: center;
-      z-index: 99999;
+      z-index: 99998;
       padding: 16px;
     }
     .cb-modal-backdrop.open { display: flex; }
@@ -377,6 +401,144 @@
       opacity: 0.5;
       cursor: wait;
     }
+
+    /* Slide-over Cart Drawer */
+    .cb-drawer-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0,0,0,0.55);
+      display: none;
+      justify-content: flex-end;
+      z-index: 99999;
+    }
+    .cb-drawer-backdrop.open { display: flex; }
+    .cb-drawer {
+      width: 100%;
+      max-width: 420px;
+      height: 100%;
+      background: #fff;
+      display: flex;
+      flex-direction: column;
+      box-shadow: -8px 0 30px rgba(0,0,0,0.16);
+    }
+    .cb-drawer-head {
+      padding: 18px 20px;
+      border-bottom: 1px solid #e5e7eb;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .cb-drawer-head h3 {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 700;
+    }
+    .cb-drawer-close {
+      background: #f3f4f6;
+      border: none;
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      font-size: 18px;
+      cursor: pointer;
+    }
+    .cb-drawer-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px 20px;
+    }
+    .cb-cart-item {
+      display: flex;
+      gap: 12px;
+      padding: 12px 0;
+      border-bottom: 1px solid #f1f5f9;
+    }
+    .cb-cart-item img {
+      width: 68px;
+      height: 68px;
+      object-fit: contain;
+      background: #f9fafb;
+      border-radius: 8px;
+      flex-shrink: 0;
+    }
+    .cb-cart-meta {
+      flex: 1;
+      min-width: 0;
+    }
+    .cb-cart-title {
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 4px;
+    }
+    .cb-cart-sub {
+      font-size: 12px;
+      color: #6b7280;
+      margin-bottom: 8px;
+    }
+    .cb-qty-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .cb-qty-ctrl {
+      display: inline-flex;
+      align-items: center;
+      border: 1px solid #d1d5db;
+      border-radius: 6px;
+      overflow: hidden;
+    }
+    .cb-qty-ctrl button {
+      border: none;
+      background: #f8fafc;
+      width: 26px;
+      height: 26px;
+      cursor: pointer;
+      font-weight: 700;
+    }
+    .cb-qty-ctrl span {
+      padding: 0 10px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .cb-remove-btn {
+      border: none;
+      background: none;
+      color: #dc2626;
+      font-size: 12px;
+      cursor: pointer;
+      padding: 0;
+    }
+    .cb-drawer-foot {
+      padding: 16px 20px 20px;
+      border-top: 1px solid #e5e7eb;
+      background: #f8fafc;
+    }
+    .cb-subtotal-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 16px;
+      font-weight: 700;
+      margin-bottom: 12px;
+    }
+    .cb-drawer-msg {
+      font-size: 13px;
+      color: #dc2626;
+      margin-bottom: 10px;
+      min-height: 18px;
+    }
+    .cb-clear-link {
+      display: block;
+      width: 100%;
+      margin-top: 10px;
+      text-align: center;
+      background: none;
+      border: none;
+      color: #6b7280;
+      font-size: 12px;
+      cursor: pointer;
+      text-decoration: underline;
+    }
   </style>
 
   <!-- Hero Banners -->
@@ -384,10 +546,10 @@
   <div class="cb-banners" id="cb-banners-{{ section.id }}"></div>
   {% endif %}
 
-  <!-- Search & Sort Toolbar -->
+  <!-- Search, Sort & Cart Toolbar -->
   <div class="cb-toolbar">
     <form class="cb-search-box" id="cb-search-form-{{ section.id }}">
-      <input type="text" id="cb-search-input-{{ section.id }}" placeholder="Search shoes, brands, models..." />
+      <input type="text" id="cb-search-input-{{ section.id }}" placeholder="Search shoes, apparel, brands..." />
       <button type="submit">Search</button>
     </form>
 
@@ -398,6 +560,9 @@
         <option value="price_low_high">Price: Low to High</option>
         <option value="price_high_low">Price: High to Low</option>
       </select>
+      <button type="button" class="cb-cart-trigger" id="cb-open-cart-{{ section.id }}">
+        Cart <span class="cb-cart-pill" id="cb-cart-badge-{{ section.id }}">0</span>
+      </button>
     </div>
   </div>
 
@@ -444,16 +609,41 @@
       </div>
     </div>
   </div>
+
+  <!-- Slide-Over Cart Drawer -->
+  <div class="cb-drawer-backdrop" id="cb-drawer-{{ section.id }}">
+    <aside class="cb-drawer" aria-label="Shopping cart">
+      <div class="cb-drawer-head">
+        <h3>Your Cart (<span id="cb-drawer-count-{{ section.id }}">0</span>)</h3>
+        <button type="button" class="cb-drawer-close" id="cb-drawer-close-{{ section.id }}">&times;</button>
+      </div>
+      <div class="cb-drawer-body" id="cb-drawer-items-{{ section.id }}"></div>
+      <div class="cb-drawer-foot">
+        <div class="cb-subtotal-row">
+          <span>Subtotal</span>
+          <span id="cb-drawer-subtotal-{{ section.id }}"></span>
+        </div>
+        <div class="cb-drawer-msg" id="cb-drawer-msg-{{ section.id }}"></div>
+        <button type="button" class="cb-btn-primary" id="cb-drawer-checkout-{{ section.id }}" style="width:100%;">
+          Proceed to Checkout
+        </button>
+        <button type="button" class="cb-clear-link" id="cb-drawer-clear-{{ section.id }}">Clear Cart</button>
+      </div>
+    </aside>
+  </div>
 </section>
 
 <script>
 (function() {
-  const sid = "{{ section.id }}";
-  const API_BASE = "{{ section.settings.api_base_url }}".replace(/\/$/, "");
-  const SOURCE_URL = "{{ section.settings.source_store_url }}";
+  const sid = {{ section.id | json }};
+  const API_BASE = ({{ section.settings.api_base_url | default: 'https://cartbridge-0b0a.onrender.com' | strip | json }}).replace(/\/$/, "");
+  const STORE_KEY = ({{ section.settings.store_key | default: '' | strip | json }});
+  const SOURCE_URL = ({{ section.settings.source_store_url | default: 'https://shoegasm.in' | strip | json }});
   const PER_PAGE = {{ section.settings.per_page | default: 20 }};
-  const CURRENCY = "{{ section.settings.currency_symbol | default: '₹' }}";
+  const CURRENCY = ({{ section.settings.currency_symbol | default: '₹' | json }});
   const SHOW_BANNERS = {{ section.settings.show_banners | json }};
+
+  const CART_STORAGE_KEY = "cb_cart_" + (STORE_KEY ? STORE_KEY.slice(0, 28) : SOURCE_URL);
 
   const state = {
     page: 1,
@@ -462,7 +652,9 @@
     sort: "new",
     hasMore: false,
     activeProduct: null,
-    selectedSize: null
+    selectedSize: null,
+    selectedPrice: 0,
+    cart: loadCartFromStorage()
   };
 
   const els = {
@@ -478,6 +670,8 @@
     searchForm: document.getElementById(`cb-search-form-${sid}`),
     searchInput: document.getElementById(`cb-search-input-${sid}`),
     sort: document.getElementById(`cb-sort-${sid}`),
+    openCartBtn: document.getElementById(`cb-open-cart-${sid}`),
+    cartBadge: document.getElementById(`cb-cart-badge-${sid}`),
     modal: document.getElementById(`cb-modal-${sid}`),
     modalClose: document.getElementById(`cb-modal-close-${sid}`),
     modalImg: document.getElementById(`cb-modal-img-${sid}`),
@@ -486,15 +680,57 @@
     modalPrice: document.getElementById(`cb-modal-price-${sid}`),
     modalOldPrice: document.getElementById(`cb-modal-old-price-${sid}`),
     modalDiscount: document.getElementById(`cb-modal-discount-${sid}`),
+    modalSizeSection: document.getElementById(`cb-modal-size-section-${sid}`),
     modalSizes: document.getElementById(`cb-modal-sizes-${sid}`),
     modalMsg: document.getElementById(`cb-modal-msg-${sid}`),
     addCartBtn: document.getElementById(`cb-add-cart-${sid}`),
-    buyNowBtn: document.getElementById(`cb-buy-now-${sid}`)
+    buyNowBtn: document.getElementById(`cb-buy-now-${sid}`),
+    drawer: document.getElementById(`cb-drawer-${sid}`),
+    drawerClose: document.getElementById(`cb-drawer-close-${sid}`),
+    drawerCount: document.getElementById(`cb-drawer-count-${sid}`),
+    drawerItems: document.getElementById(`cb-drawer-items-${sid}`),
+    drawerSubtotal: document.getElementById(`cb-drawer-subtotal-${sid}`),
+    drawerMsg: document.getElementById(`cb-drawer-msg-${sid}`),
+    drawerCheckout: document.getElementById(`cb-drawer-checkout-${sid}`),
+    drawerClear: document.getElementById(`cb-drawer-clear-${sid}`)
   };
+
+  function escapeHtml(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function loadCartFromStorage() {
+    try {
+      const raw = sessionStorage.getItem(CART_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveCartToStorage() {
+    try {
+      sessionStorage.setItem(CART_STORAGE_KEY, JSON.stringify(state.cart));
+    } catch {}
+    renderCartDrawer();
+  }
+
+  function authQuerySuffix() {
+    if (STORE_KEY) {
+      return `store_key=${encodeURIComponent(STORE_KEY)}`;
+    }
+    return `url=${encodeURIComponent(SOURCE_URL || "https://shoegasm.in")}`;
+  }
 
   async function apiGet(path) {
     const sep = path.includes("?") ? "&" : "?";
-    const res = await fetch(`${API_BASE}${path}${sep}url=${encodeURIComponent(SOURCE_URL)}`);
+    const res = await fetch(`${API_BASE}${path}${sep}${authQuerySuffix()}`);
     const json = await res.json();
     if (json.status !== "success") throw new Error(json.message || "API Error");
     return json;
@@ -507,7 +743,7 @@
       const list = res.data || [];
       els.banners.innerHTML = list
         .filter(b => b.image_url)
-        .map(b => `<div class="cb-banner-item"><img src="${b.image_url}" alt="Banner" loading="lazy" /></div>`)
+        .map(b => `<div class="cb-banner-item"><img src="${escapeHtml(b.image_url)}" alt="Banner" loading="lazy" /></div>`)
         .join("");
     } catch (e) {
       console.warn("Banners load skipped:", e.message);
@@ -523,7 +759,7 @@
         btn.type = "button";
         btn.className = "cb-cat-pill";
         btn.dataset.cat = c.id;
-        btn.innerHTML = `${c.image_url ? `<img src="${c.image_url}" alt="" />` : ""}<span>${c.name}</span>`;
+        btn.innerHTML = `${c.image_url ? `<img src="${escapeHtml(c.image_url)}" alt="" />` : ""}<span>${escapeHtml(c.name)}</span>`;
         btn.addEventListener("click", () => {
           state.category = String(c.id);
           state.query = "";
@@ -563,11 +799,11 @@
     try {
       let endpoint = "";
       if (state.query) {
-        endpoint = `/api/search?q=${encodeURIComponent(state.query)}&page=${state.page}&limit=${PER_PAGE}&sort=${state.sort}`;
+        endpoint = `/api/search?q=${encodeURIComponent(state.query)}&page=${state.page}&limit=${PER_PAGE}&sort=${encodeURIComponent(state.sort)}`;
       } else if (state.category) {
-        endpoint = `/api/categories/${encodeURIComponent(state.category)}/products?page=${state.page}&limit=${PER_PAGE}&sort=${state.sort}`;
+        endpoint = `/api/categories/${encodeURIComponent(state.category)}/products?page=${state.page}&limit=${PER_PAGE}&sort=${encodeURIComponent(state.sort)}`;
       } else {
-        endpoint = `/api/products?page=${state.page}&limit=${PER_PAGE}&sort=${state.sort}`;
+        endpoint = `/api/products?page=${state.page}&limit=${PER_PAGE}&sort=${encodeURIComponent(state.sort)}`;
       }
 
       const res = await apiGet(endpoint);
@@ -577,7 +813,7 @@
       const totalCount = pagination.total_results ?? pagination.total_in_stock ?? products.length;
 
       state.hasMore = !!pagination.has_more;
-      els.count.textContent = `${totalCount.toLocaleString()} items`;
+      els.count.textContent = `${Number(totalCount).toLocaleString()} items`;
 
       if (products.length === 0) {
         els.status.textContent = "No products found matching your selection.";
@@ -586,19 +822,19 @@
 
       els.status.style.display = "none";
       els.grid.innerHTML = products.map(p => `
-        <div class="cb-card" data-slug="${p.slug}">
+        <div class="cb-card" data-slug="${escapeHtml(p.slug)}">
           <div class="cb-card-img-wrap">
-            ${p.discount_percent > 0 ? `<span class="cb-discount-tag">${p.discount_percent}% OFF</span>` : ""}
-            <img src="${p.image_url || ''}" alt="${p.name.replace(/"/g, '&quot;')}" loading="lazy" />
+            ${p.discount_percent > 0 ? `<span class="cb-discount-tag">${Number(p.discount_percent)}% OFF</span>` : ""}
+            <img src="${escapeHtml(p.image_url || "")}" alt="${escapeHtml(p.name)}" loading="lazy" />
           </div>
           <div class="cb-card-body">
             <div>
-              <div class="cb-card-title">${p.name}</div>
-              ${p.sizes && p.sizes.length ? `<div class="cb-card-sizes">Sizes: ${p.sizes.slice(0, 5).join(", ")}${p.sizes.length > 5 ? "..." : ""}</div>` : ""}
+              <div class="cb-card-title">${escapeHtml(p.name)}</div>
+              ${p.sizes && p.sizes.length ? `<div class="cb-card-sizes">Sizes: ${escapeHtml(p.sizes.slice(0, 5).join(", "))}${p.sizes.length > 5 ? "..." : ""}</div>` : ""}
             </div>
             <div class="cb-card-price-row">
-              <span class="cb-price">${CURRENCY}${p.price}</span>
-              ${p.compare_at_price > p.price ? `<span class="cb-old-price">${CURRENCY}${p.compare_at_price}</span>` : ""}
+              <span class="cb-price">${escapeHtml(CURRENCY)}${Number(p.price).toLocaleString()}</span>
+              ${p.compare_at_price > p.price ? `<span class="cb-old-price">${escapeHtml(CURRENCY)}${Number(p.compare_at_price).toLocaleString()}</span>` : ""}
             </div>
           </div>
         </div>
@@ -613,7 +849,7 @@
       els.prev.disabled = state.page <= 1;
       els.next.disabled = !state.hasMore;
     } catch (err) {
-      els.status.textContent = "Connecting to live catalog server... Please click Retry or refresh in a moment.";
+      els.status.textContent = err.message || "Connecting to live catalog server... Please refresh in a moment.";
       console.error(err);
     }
   }
@@ -621,6 +857,8 @@
   async function openProductModal(slug) {
     state.activeProduct = null;
     state.selectedSize = null;
+    state.selectedPrice = 0;
+    els.modalMsg.style.color = "#dc2626";
     els.modalMsg.textContent = "";
     els.modalTitle.textContent = "Loading product details...";
     els.modalPrice.textContent = "";
@@ -629,6 +867,7 @@
     els.modalSizes.innerHTML = "";
     els.modalThumbs.innerHTML = "";
     els.modalImg.src = "";
+    els.modalSizeSection.style.display = "block";
     els.addCartBtn.disabled = true;
     els.buyNowBtn.disabled = true;
     els.modal.classList.add("open");
@@ -639,14 +878,14 @@
       state.activeProduct = p;
 
       els.modalTitle.textContent = p.title;
-      els.modalPrice.textContent = `${CURRENCY}${p.price}`;
-      els.modalOldPrice.textContent = p.compare_at_price > p.price ? `${CURRENCY}${p.compare_at_price}` : "";
+      els.modalPrice.textContent = `${CURRENCY}${Number(p.price).toLocaleString()}`;
+      els.modalOldPrice.textContent = p.compare_at_price > p.price ? `${CURRENCY}${Number(p.compare_at_price).toLocaleString()}` : "";
       els.modalDiscount.textContent = p.discount_percent > 0 ? `${p.discount_percent}% OFF` : "";
 
       const images = p.gallery_images && p.gallery_images.length ? p.gallery_images : [p.featured_image].filter(Boolean);
       els.modalImg.src = images[0] || "";
       els.modalThumbs.innerHTML = images.map((src, idx) =>
-        `<img src="${src}" class="${idx === 0 ? 'active' : ''}" />`
+        `<img src="${escapeHtml(src)}" class="${idx === 0 ? "active" : ""}" />`
       ).join("");
 
       els.modalThumbs.querySelectorAll("img").forEach(img => {
@@ -658,87 +897,176 @@
       });
 
       const variants = p.variants || [];
-      const tracksPerSize = variants.some(v => Number(v.inventory_quantity) > 0);
+      const hasSizeOptions = Array.isArray(p.options)
+        && p.options.length > 0
+        && variants.some(v => v.option1 && v.option1 !== "Default Title");
+      const tracksPerSize = hasSizeOptions && variants.some(v => Number(v.inventory_quantity) > 0);
 
-      els.modalSizes.innerHTML = "";
-      variants.forEach(v => {
-        const isAvailable = tracksPerSize ? Number(v.inventory_quantity) > 0 : v.available;
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "cb-size-btn";
-        btn.textContent = v.option1;
-        btn.disabled = !isAvailable;
-        if (isAvailable && !state.selectedSize) {
-          state.selectedSize = v.option1;
-          btn.classList.add("selected");
+      if (!hasSizeOptions) {
+        els.modalSizeSection.style.display = "none";
+        if (p.in_stock) {
+          state.selectedSize = variants[0]?.option1 || "Default Title";
+          state.selectedPrice = Number(variants[0]?.price || p.price);
         }
-        btn.addEventListener("click", () => {
-          state.selectedSize = v.option1;
-          els.modalSizes.querySelectorAll(".cb-size-btn").forEach(b => b.classList.remove("selected"));
-          btn.classList.add("selected");
-          if (v.price) els.modalPrice.textContent = `${CURRENCY}${v.price}`;
+      } else {
+        els.modalSizeSection.style.display = "block";
+        els.modalSizes.innerHTML = "";
+        variants.forEach(v => {
+          const isAvailable = p.in_stock && (tracksPerSize ? Number(v.inventory_quantity) > 0 : v.available);
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "cb-size-btn";
+          btn.textContent = v.option1;
+          btn.disabled = !isAvailable;
+          if (isAvailable && !state.selectedSize) {
+            state.selectedSize = v.option1;
+            state.selectedPrice = Number(v.price || p.price);
+            btn.classList.add("selected");
+          }
+          btn.addEventListener("click", () => {
+            state.selectedSize = v.option1;
+            state.selectedPrice = Number(v.price || p.price);
+            els.modalSizes.querySelectorAll(".cb-size-btn").forEach(b => b.classList.remove("selected"));
+            btn.classList.add("selected");
+            if (v.price) els.modalPrice.textContent = `${CURRENCY}${Number(v.price).toLocaleString()}`;
+          });
+          els.modalSizes.appendChild(btn);
         });
-        els.modalSizes.appendChild(btn);
-      });
+      }
 
-      if (!state.selectedSize) {
+      if (!state.selectedSize || !p.in_stock) {
         els.modalMsg.textContent = "Currently out of stock.";
       } else {
         els.addCartBtn.disabled = false;
         els.buyNowBtn.disabled = false;
       }
     } catch (e) {
-      els.modalMsg.textContent = "Failed to load product details.";
+      els.modalMsg.textContent = e.message || "Failed to load product details.";
     }
   }
 
-  async function handleCheckoutAction(goDirectlyToCheckout) {
+  function addCurrentProductToCart() {
     if (!state.activeProduct || !state.selectedSize) return;
-    els.addCartBtn.disabled = true;
-    els.buyNowBtn.disabled = true;
-    els.modalMsg.style.color = "#374151";
-    els.modalMsg.textContent = "Preparing your order...";
+    const p = state.activeProduct;
+    const price = Number(state.selectedPrice || p.price || 0);
+    const existing = state.cart.find(
+      item => item.slug === p.slug && item.size === state.selectedSize
+    );
+
+    if (existing) {
+      existing.quantity = Math.min(20, existing.quantity + 1);
+      existing.price = price;
+    } else {
+      state.cart.push({
+        slug: p.slug,
+        title: p.title,
+        size: state.selectedSize,
+        price,
+        image_url: p.featured_image || (p.gallery_images && p.gallery_images[0]) || "",
+        quantity: 1
+      });
+    }
+
+    saveCartToStorage();
+    els.modal.classList.remove("open");
+    els.drawer.classList.add("open");
+  }
+
+  function renderCartDrawer() {
+    const totalCount = state.cart.reduce((sum, item) => sum + item.quantity, 0);
+    const subtotal = state.cart.reduce((sum, item) => sum + (Number(item.price) * item.quantity), 0);
+
+    els.cartBadge.textContent = String(totalCount);
+    els.drawerCount.textContent = String(totalCount);
+    els.drawerSubtotal.textContent = `${CURRENCY}${subtotal.toLocaleString()}`;
+    els.drawerMsg.textContent = "";
+
+    if (state.cart.length === 0) {
+      els.drawerItems.innerHTML = `<p style="color:#6b7280; font-size:14px; text-align:center; margin-top:40px;">Your cart is currently empty.</p>`;
+      els.drawerCheckout.disabled = true;
+      els.drawerClear.style.display = "none";
+      return;
+    }
+
+    els.drawerCheckout.disabled = false;
+    els.drawerClear.style.display = "block";
+    els.drawerItems.innerHTML = state.cart.map((item, idx) => `
+      <div class="cb-cart-item" data-idx="${idx}">
+        <img src="${escapeHtml(item.image_url)}" alt="" />
+        <div class="cb-cart-meta">
+          <div class="cb-cart-title">${escapeHtml(item.title)}</div>
+          <div class="cb-cart-sub">
+            ${item.size && item.size !== "Default Title" ? `Size: <strong>${escapeHtml(item.size)}</strong> &bull; ` : ""}
+            ${escapeHtml(CURRENCY)}${Number(item.price).toLocaleString()} each
+          </div>
+          <div class="cb-qty-row">
+            <div class="cb-qty-ctrl">
+              <button type="button" class="cb-qty-dec">-</button>
+              <span>${item.quantity}</span>
+              <button type="button" class="cb-qty-inc">+</button>
+            </div>
+            <button type="button" class="cb-remove-btn">Remove</button>
+          </div>
+        </div>
+      </div>
+    `).join("");
+
+    els.drawerItems.querySelectorAll(".cb-cart-item").forEach(row => {
+      const idx = Number(row.dataset.idx);
+      row.querySelector(".cb-qty-dec").addEventListener("click", () => {
+        if (state.cart[idx].quantity > 1) {
+          state.cart[idx].quantity--;
+        } else {
+          state.cart.splice(idx, 1);
+        }
+        saveCartToStorage();
+      });
+      row.querySelector(".cb-qty-inc").addEventListener("click", () => {
+        state.cart[idx].quantity = Math.min(20, state.cart[idx].quantity + 1);
+        saveCartToStorage();
+      });
+      row.querySelector(".cb-remove-btn").addEventListener("click", () => {
+        state.cart.splice(idx, 1);
+        saveCartToStorage();
+      });
+    });
+  }
+
+  async function executeDraftOrderCheckout(items, msgEl, buttonsToDisable) {
+    if (!STORE_KEY) {
+      msgEl.style.color = "#dc2626";
+      msgEl.textContent = `Store Key missing. Generate your key at ${API_BASE}/setup and paste it into CartBridge Theme Settings.`;
+      return;
+    }
+
+    buttonsToDisable.forEach(b => (b.disabled = true));
+    msgEl.style.color = "#374151";
+    msgEl.textContent = "Verifying live pricing & creating Shopify checkout...";
 
     try {
-      // 1. Ask CartBridge to JIT-sync this product & return its Shopify Variant ID
-      const prepRes = await fetch(`${API_BASE}/api/shopify/prepare-cart`, {
+      const res = await fetch(`${API_BASE}/api/checkout`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          slug: state.activeProduct.slug,
-          size: state.selectedSize,
-          store_url: SOURCE_URL
+          store_key: STORE_KEY,
+          items: items.map(i => ({
+            slug: i.slug,
+            size: i.size === "Default Title" ? "" : i.size,
+            quantity: i.quantity || 1
+          }))
         })
       });
-      const prepJson = await prepRes.json();
-      if (prepJson.status !== "success" || !prepJson.data?.variant_id) {
-        throw new Error(prepJson.message || "Could not prepare item for cart");
+
+      const json = await res.json();
+      if (json.status !== "success" || !json.data?.invoice_url) {
+        throw new Error(json.message || "Could not create Shopify checkout");
       }
 
-      // 2. Add the Shopify Variant ID to Shopify's native cart
-      const cartRes = await fetch("/cart/add.js", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          items: [{ id: prepJson.data.variant_id, quantity: 1 }]
-        })
-      });
-      if (!cartRes.ok) throw new Error("Shopify cart rejected item; please try again.");
-
-      if (goDirectlyToCheckout) {
-        window.location.href = "/checkout";
-      } else {
-        els.modalMsg.style.color = "#059669";
-        els.modalMsg.textContent = "Added to cart!";
-        setTimeout(() => {
-          window.location.href = "/cart";
-        }, 600);
-      }
+      window.location.href = json.data.invoice_url;
     } catch (err) {
-      els.modalMsg.style.color = "#dc2626";
-      els.modalMsg.textContent = err.message;
-      els.addCartBtn.disabled = false;
-      els.buyNowBtn.disabled = false;
+      msgEl.style.color = "#dc2626";
+      msgEl.textContent = err.message;
+      buttonsToDisable.forEach(b => (b.disabled = false));
     }
   }
 
@@ -779,10 +1107,32 @@
     if (e.target === els.modal) els.modal.classList.remove("open");
   });
 
-  els.addCartBtn.addEventListener("click", () => handleCheckoutAction(false));
-  els.buyNowBtn.addEventListener("click", () => handleCheckoutAction(true));
+  els.addCartBtn.addEventListener("click", addCurrentProductToCart);
+  els.buyNowBtn.addEventListener("click", () => {
+    if (!state.activeProduct || !state.selectedSize) return;
+    executeDraftOrderCheckout(
+      [{ slug: state.activeProduct.slug, size: state.selectedSize, quantity: 1 }],
+      els.modalMsg,
+      [els.addCartBtn, els.buyNowBtn]
+    );
+  });
+
+  els.openCartBtn.addEventListener("click", () => els.drawer.classList.add("open"));
+  els.drawerClose.addEventListener("click", () => els.drawer.classList.remove("open"));
+  els.drawer.addEventListener("click", (e) => {
+    if (e.target === els.drawer) els.drawer.classList.remove("open");
+  });
+  els.drawerClear.addEventListener("click", () => {
+    state.cart = [];
+    saveCartToStorage();
+  });
+  els.drawerCheckout.addEventListener("click", () => {
+    if (state.cart.length === 0) return;
+    executeDraftOrderCheckout(state.cart, els.drawerMsg, [els.drawerCheckout]);
+  });
 
   // Initial Load when customer visits the store
+  renderCartDrawer();
   loadBanners();
   loadCategories();
   loadProducts();
@@ -796,14 +1146,21 @@
     {
       "type": "text",
       "id": "api_base_url",
-      "label": "CartBridge Render API URL",
+      "label": "CartBridge Server API URL",
       "default": "https://cartbridge-0b0a.onrender.com"
     },
     {
       "type": "text",
+      "id": "store_key",
+      "label": "CartBridge Store Key (cb_key_v1_...)",
+      "info": "Generate at <your-render-url>/setup. Required for live Checkout."
+    },
+    {
+      "type": "text",
       "id": "source_store_url",
-      "label": "Source Store URL",
-      "default": "https://shoegasm.in"
+      "label": "Fallback Source Store URL (Preview Only)",
+      "default": "https://shoegasm.in",
+      "info": "Used only if CartBridge Store Key above is empty."
     },
     {
       "type": "range",

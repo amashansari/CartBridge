@@ -1,10 +1,36 @@
 /**
- * Universal Multi-Brand Catalog API Server
- * Ready for Render deployment & on-demand Shopify storefront integration.
- * 
- * Simply pass `?url=https://targetstore.com` to query ANY brand.
- * Auto-discovers AES-GCM keys on the fly.
+ * CartBridge — Stateless Multi-Store Catalog & Checkout Gateway
+ * Ready for Render deployment & zero-storage Shopify storefront integration.
+ *
+ * Option A Architecture:
+ * - Zero local database / files (stateless AES-256-GCM `cb_key_v1_...` token)
+ * - Zero products stored in Shopify (custom line-item Draft Orders -> `invoice_url`)
+ * - Single Render deployment serves unlimited independent brands & Shopify stores
  */
+
+const fs = require('fs');
+const path = require('path');
+
+// Load .env locally (zero dependencies); real env vars on Render take precedence.
+function loadEnv() {
+    const envPath = path.join(__dirname, '.env');
+    if (fs.existsSync(envPath)) {
+        const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+        for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed || trimmed.startsWith('#')) continue;
+            const eqIdx = trimmed.indexOf('=');
+            if (eqIdx > 0) {
+                const key = trimmed.slice(0, eqIdx).trim();
+                const val = trimmed.slice(eqIdx + 1).trim().replace(/^['"]|['"]$/g, '');
+                if (!process.env[key]) {
+                    process.env[key] = val;
+                }
+            }
+        }
+    }
+}
+loadEnv();
 
 const http = require('http');
 const url = require('url');
@@ -14,10 +40,12 @@ const { getHomePageData, getBanners, normalizeProduct } = require('./home');
 const { getProductDetail } = require('./product');
 const { getProductsByCategory } = require('./category_products');
 const { searchProducts } = require('./search');
-const { prepareCartVariant } = require('./shopify_sync');
+const { createStoreKey, decodeStoreKey, isMasterKeyConfigured } = require('./store_key');
+const { verifyMerchantSetup, createDraftOrderCheckout } = require('./shopify_checkout');
+const { renderSetupHtml } = require('./setup_ui');
 
 const PORT = process.env.PORT || 3000;
-const HOST = '0.0.0.0'; // Essential for Render container binding
+const HOST = process.env.HOST || '0.0.0.0'; // Essential for Render container binding
 
 function sendJson(res, statusCode, data) {
     const jsonStr = JSON.stringify(data, null, 2);
@@ -26,9 +54,17 @@ function sendJson(res, statusCode, data) {
         'Content-Length': Buffer.byteLength(jsonStr),
         'Access-Control-Allow-Origin': '*',
         'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Store-URL'
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Store-URL, X-Store-Key'
     });
     res.end(jsonStr);
+}
+
+function sendHtml(res, statusCode, html) {
+    res.writeHead(statusCode, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Length': Buffer.byteLength(html)
+    });
+    res.end(html);
 }
 
 function readJsonBody(req) {
@@ -38,7 +74,9 @@ function readJsonBody(req) {
             body += chunk;
             if (body.length > 1e6) {
                 req.destroy();
-                reject(new Error('Request body too large'));
+                const err = new Error('Request body too large');
+                err.statusCode = 413;
+                reject(err);
             }
         });
         req.on('end', () => {
@@ -46,18 +84,45 @@ function readJsonBody(req) {
             try {
                 resolve(JSON.parse(body));
             } catch {
-                reject(new Error('Invalid JSON body'));
+                const err = new Error('Invalid JSON body');
+                err.statusCode = 400;
+                reject(err);
             }
         });
         req.on('error', reject);
     });
 }
 
+function redactReqUrl(rawUrl) {
+    return String(rawUrl || '').replace(/(store_key=)[^&]+/gi, '$1[REDACTED]');
+}
+
 /**
- * Extracts store URL from request query (?url=... or ?store=...) or header (X-Store-URL).
+ * Resolves the source brand URL cleanly from:
+ * 1) Encrypted `store_key` (?store_key= or X-Store-Key header) — decrypted in RAM
+ * 2) Direct `?url=` / `?store=` query param or `X-Store-URL` header (read-only mode)
+ * 3) Default fallback `https://shoegasm.in`
  */
-function resolveStoreUrl(req, query) {
-    return query.url || query.store || req.headers['x-store-url'] || process.env.SOURCE_STORE_URL || 'https://shoegasm.in';
+function resolveReadContext(req, query) {
+    const storeKey = query.store_key || req.headers['x-store-key'];
+    if (storeKey) {
+        const decoded = decodeStoreKey(storeKey);
+        return {
+            storeUrl: decoded.source_url,
+            fromStoreKey: true
+        };
+    }
+
+    const fallbackUrl = query.url
+        || query.store
+        || req.headers['x-store-url']
+        || process.env.SOURCE_STORE_URL
+        || 'https://shoegasm.in';
+
+    return {
+        storeUrl: fallbackUrl,
+        fromStoreKey: false
+    };
 }
 
 const server = http.createServer(async (req, res) => {
@@ -66,7 +131,7 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(204, {
             'Access-Control-Allow-Origin': '*',
             'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-            'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Store-URL'
+            'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Store-URL, X-Store-Key'
         });
         return res.end();
     }
@@ -74,65 +139,130 @@ const server = http.createServer(async (req, res) => {
     const parsedUrl = url.parse(req.url, true);
     const pathname = parsedUrl.pathname.replace(/\/$/, '') || '/';
     const query = parsedUrl.query;
-    const storeUrl = resolveStoreUrl(req, query);
-
-    console.log(`[${new Date().toISOString()}] ${req.method} ${req.url} (Store: ${storeUrl})`);
 
     try {
         // Health check for Render
         if (pathname === '/health' && req.method === 'GET') {
-            return sendJson(res, 200, { status: 'healthy', uptime: process.uptime() });
+            return sendJson(res, 200, {
+                status: 'healthy',
+                architecture: 'stateless-multi-store',
+                zero_storage: true,
+                master_key_configured: isMasterKeyConfigured(),
+                uptime: process.uptime()
+            });
+        }
+
+        // Self-Service Onboarding UI (Merchant generates cb_key_v1_... here)
+        if (pathname === '/setup' && req.method === 'GET') {
+            return sendHtml(res, 200, renderSetupHtml({
+                masterKeyConfigured: isMasterKeyConfigured()
+            }));
+        }
+
+        // Merchant Onboarding Verification + Stateless Store Key Minting
+        if (pathname === '/api/connect' && req.method === 'POST') {
+            console.log(`[${new Date().toISOString()}] POST /api/connect`);
+            const body = await readJsonBody(req);
+            const setup = await verifyMerchantSetup({
+                source_url: body.source_url,
+                shopify_store: body.shopify_store,
+                shopify_token: body.shopify_token
+            });
+
+            const storeKey = createStoreKey({
+                source_url: setup.source_url,
+                shopify_store: setup.shopify_store,
+                shopify_token: setup.shopify_token
+            });
+
+            return sendJson(res, 200, {
+                status: 'success',
+                data: {
+                    store_key: storeKey,
+                    verified: setup.verified,
+                    master_key_configured: isMasterKeyConfigured()
+                }
+            });
+        }
+
+        // Option A Live Checkout -> Shopify Draft Order Custom Line Items (Zero Products Stored)
+        if (pathname === '/api/checkout' && req.method === 'POST') {
+            console.log(`[${new Date().toISOString()}] POST /api/checkout`);
+            const body = await readJsonBody(req);
+            const storeKey = body.store_key || query.store_key || req.headers['x-store-key'];
+            const credentials = decodeStoreKey(storeKey);
+            const result = await createDraftOrderCheckout(credentials, body.items);
+
+            return sendJson(res, 200, {
+                status: 'success',
+                data: result
+            });
         }
 
         // Welcome / Documentation Index
         if (pathname === '/' && req.method === 'GET') {
             return sendJson(res, 200, {
                 status: 'success',
-                message: 'Universal Multi-Brand Catalog API is running!',
-                usage_tip: 'Pass ?url=<brand_store_url> on any endpoint to query that brand. Defaults to https://shoegasm.in if omitted.',
+                message: 'CartBridge Stateless Multi-Store Catalog & Checkout API is running!',
+                setup_portal: '/setup',
+                usage_tip: 'Merchants connect at /setup to receive a stateless store_key (`cb_key_v1_...`), or pass ?url=<brand_store_url> for read-only catalog access.',
                 endpoints: [
                     {
                         method: 'GET',
-                        path: '/api/products?url=<store_url>&page=1&limit=20',
-                        params: 'page, limit, sort, minPrice, maxPrice, category',
-                        description: 'Fetch paginated catalog products on demand'
+                        path: '/setup',
+                        description: 'Merchant onboarding portal to verify credentials & generate encrypted cb_key_v1_...'
+                    },
+                    {
+                        method: 'POST',
+                        path: '/api/connect',
+                        body: '{ source_url, shopify_store, shopify_token }',
+                        description: 'Verify Shopify write_draft_orders scope & source catalog, returns stateless store_key'
+                    },
+                    {
+                        method: 'POST',
+                        path: '/api/checkout',
+                        body: '{ store_key, items: [{ slug, size, quantity }] }',
+                        description: 'Re-verifies live pricing/stock & creates Shopify Draft Order returning invoice_url'
                     },
                     {
                         method: 'GET',
-                        path: '/api/categories?url=<store_url>',
+                        path: '/api/products?store_key=<cb_key>&page=1&limit=20',
+                        params: 'store_key or url, page, limit, sort, minPrice, maxPrice, category',
+                        description: 'Fetch paginated live catalog products on demand'
+                    },
+                    {
+                        method: 'GET',
+                        path: '/api/categories?store_key=<cb_key>',
                         description: 'Fetch all product categories for any store'
                     },
                     {
                         method: 'GET',
-                        path: '/api/home?url=<store_url>',
-                        description: 'Fetch full homepage (banners, top categories, trending products) for any store'
+                        path: '/api/home?store_key=<cb_key>',
+                        description: 'Fetch full homepage (banners, top categories, trending products)'
                     },
                     {
                         method: 'GET',
-                        path: '/api/search?url=<store_url>&q=<keyword>',
+                        path: '/api/search?store_key=<cb_key>&q=<keyword>',
                         params: 'q, page, limit, sort, minPrice, maxPrice',
-                        description: 'Search catalog by keyword for any store'
+                        description: 'Search live catalog by keyword'
                     },
                     {
                         method: 'GET',
-                        path: '/api/categories/:slugOrId/products?url=<store_url>',
+                        path: '/api/categories/:slugOrId/products?store_key=<cb_key>',
                         params: 'page, limit, sort, minPrice, maxPrice, search',
                         description: 'Fetch products inside a category by slug or numeric ID'
                     },
                     {
                         method: 'GET',
-                        path: '/api/product?url=<full_product_url_or_slug>',
-                        description: 'Fetch complete product details with Shopify variants and full CDN gallery'
-                    },
-                    {
-                        method: 'POST',
-                        path: '/api/shopify/prepare-cart',
-                        body: '{ slug, size, url }',
-                        description: 'Just-in-time Shopify variant lookup/creation for native Add to Cart'
+                        path: '/api/product/:slug?store_key=<cb_key>',
+                        description: 'Fetch complete product details with variants and full CDN gallery'
                     }
                 ]
             });
         }
+
+        const { storeUrl, fromStoreKey } = resolveReadContext(req, query);
+        console.log(`[${new Date().toISOString()}] ${req.method} ${redactReqUrl(req.url)} (Store: ${storeUrl}${fromStoreKey ? ' via store_key' : ''})`);
 
         // 0. Paginated All Products (supports optional ?category=... or ?q=...)
         if (pathname === '/api/products' && req.method === 'GET') {
@@ -188,7 +318,7 @@ const server = http.createServer(async (req, res) => {
             return sendJson(res, 200, { status: 'success', data: result });
         }
 
-        // 3. Product Detail Endpoint (supports ?url=<full_link_or_slug> or ?slug=...)
+        // 3. Product Detail Endpoint (supports ?url=<full_product_url> or ?slug=...)
         if (pathname === '/api/product' && req.method === 'GET') {
             const target = query.url || query.slug;
             if (!target) {
@@ -197,7 +327,8 @@ const server = http.createServer(async (req, res) => {
                     message: 'Missing parameter: ?url=<full_product_url> or ?slug=<slug>'
                 });
             }
-            const product = await getProductDetail(target, query.store);
+            const explicitStore = query.store || (fromStoreKey ? storeUrl : null);
+            const product = await getProductDetail(target, explicitStore);
             return sendJson(res, 200, { status: 'success', data: product });
         }
 
@@ -229,24 +360,6 @@ const server = http.createServer(async (req, res) => {
             return sendJson(res, 200, { status: 'success', total: tree.length, data: tree });
         }
 
-        // 6. Just-In-Time Shopify Cart Preparation (Customer clicks Add to Cart / Buy Now)
-        if (pathname === '/api/shopify/prepare-cart' && req.method === 'POST') {
-            const body = await readJsonBody(req);
-            const target = body.slug || body.url;
-            if (!target) {
-                return sendJson(res, 400, {
-                    status: 'error',
-                    message: 'Missing required field: slug or url'
-                });
-            }
-            const customSource = body.store_url || storeUrl;
-            const cartInfo = await prepareCartVariant(target, body.size || null, customSource);
-            return sendJson(res, 200, {
-                status: 'success',
-                data: cartInfo
-            });
-        }
-
         // 404 Fallback
         sendJson(res, 404, {
             status: 'error',
@@ -254,8 +367,11 @@ const server = http.createServer(async (req, res) => {
         });
 
     } catch (err) {
-        console.error('Server error:', err);
-        sendJson(res, 500, {
+        const statusCode = Number.isInteger(err.statusCode) && err.statusCode >= 400 && err.statusCode < 600
+            ? err.statusCode
+            : 500;
+        console.error(`[Server Error ${statusCode}]`, err.message);
+        sendJson(res, statusCode, {
             status: 'error',
             message: err.message || 'Internal Server Error'
         });
@@ -264,7 +380,7 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, HOST, () => {
     console.log(`\n======================================================`);
-    console.log(` Multi-Brand Catalog API running at http://${HOST}:${PORT}`);
-    console.log(` Ready for Render deployment & on-demand Shopify storefront!`);
+    console.log(` CartBridge Stateless Multi-Store API: http://${HOST}:${PORT}`);
+    console.log(` Onboarding UI: http://${HOST}:${PORT}/setup`);
     console.log(`======================================================\n`);
 });
