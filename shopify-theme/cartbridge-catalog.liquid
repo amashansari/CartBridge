@@ -1,6 +1,6 @@
 {% comment %}
   CartBridge On-Demand Live Catalog Section
-  Dynamically loads Categories, Search, Paginated Products, and Just-In-Time Checkout
+  Dynamically loads Banners, Categories, Search, and Paginated Products
   directly from your CartBridge Render API whenever a customer visits your store.
 {% endcomment %}
 
@@ -346,37 +346,6 @@
       text-decoration: line-through;
       cursor: not-allowed;
     }
-    .cb-actions {
-      display: flex;
-      gap: 10px;
-      margin-top: 12px;
-    }
-    .cb-btn-primary {
-      flex: 1;
-      padding: 13px 16px;
-      background: #111827;
-      color: #fff;
-      border: none;
-      border-radius: 10px;
-      font-size: 14px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .cb-btn-secondary {
-      flex: 1;
-      padding: 13px 16px;
-      background: #fff;
-      color: #111827;
-      border: 1px solid #111827;
-      border-radius: 10px;
-      font-size: 14px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .cb-btn-primary:disabled, .cb-btn-secondary:disabled {
-      opacity: 0.5;
-      cursor: wait;
-    }
   </style>
 
   <!-- Hero Banners -->
@@ -437,10 +406,6 @@
           <div class="cb-size-grid" id="cb-modal-sizes-{{ section.id }}"></div>
         </div>
         <p id="cb-modal-msg-{{ section.id }}" style="font-size:13px; color:#dc2626; min-height:18px; margin:6px 0;"></p>
-        <div class="cb-actions">
-          <button type="button" class="cb-btn-secondary" id="cb-add-cart-{{ section.id }}">Add to Cart</button>
-          <button type="button" class="cb-btn-primary" id="cb-buy-now-{{ section.id }}">Buy Now</button>
-        </div>
       </div>
     </div>
   </div>
@@ -460,9 +425,7 @@
     category: "",
     query: "",
     sort: "new",
-    hasMore: false,
-    activeProduct: null,
-    selectedSize: null
+    hasMore: false
   };
 
   const els = {
@@ -487,9 +450,7 @@
     modalOldPrice: document.getElementById(`cb-modal-old-price-${sid}`),
     modalDiscount: document.getElementById(`cb-modal-discount-${sid}`),
     modalSizes: document.getElementById(`cb-modal-sizes-${sid}`),
-    modalMsg: document.getElementById(`cb-modal-msg-${sid}`),
-    addCartBtn: document.getElementById(`cb-add-cart-${sid}`),
-    buyNowBtn: document.getElementById(`cb-buy-now-${sid}`)
+    modalMsg: document.getElementById(`cb-modal-msg-${sid}`)
   };
 
   async function apiGet(path) {
@@ -619,8 +580,6 @@
   }
 
   async function openProductModal(slug) {
-    state.activeProduct = null;
-    state.selectedSize = null;
     els.modalMsg.textContent = "";
     els.modalTitle.textContent = "Loading product details...";
     els.modalPrice.textContent = "";
@@ -629,14 +588,11 @@
     els.modalSizes.innerHTML = "";
     els.modalThumbs.innerHTML = "";
     els.modalImg.src = "";
-    els.addCartBtn.disabled = true;
-    els.buyNowBtn.disabled = true;
     els.modal.classList.add("open");
 
     try {
       const res = await apiGet(`/api/product/${encodeURIComponent(slug)}`);
       const p = res.data;
-      state.activeProduct = p;
 
       els.modalTitle.textContent = p.title;
       els.modalPrice.textContent = `${CURRENCY}${p.price}`;
@@ -659,6 +615,7 @@
 
       const variants = p.variants || [];
       const tracksPerSize = variants.some(v => Number(v.inventory_quantity) > 0);
+      let hasAvailable = false;
 
       els.modalSizes.innerHTML = "";
       variants.forEach(v => {
@@ -668,12 +625,11 @@
         btn.className = "cb-size-btn";
         btn.textContent = v.option1;
         btn.disabled = !isAvailable;
-        if (isAvailable && !state.selectedSize) {
-          state.selectedSize = v.option1;
+        if (isAvailable && !hasAvailable) {
+          hasAvailable = true;
           btn.classList.add("selected");
         }
         btn.addEventListener("click", () => {
-          state.selectedSize = v.option1;
           els.modalSizes.querySelectorAll(".cb-size-btn").forEach(b => b.classList.remove("selected"));
           btn.classList.add("selected");
           if (v.price) els.modalPrice.textContent = `${CURRENCY}${v.price}`;
@@ -681,64 +637,11 @@
         els.modalSizes.appendChild(btn);
       });
 
-      if (!state.selectedSize) {
+      if (!hasAvailable) {
         els.modalMsg.textContent = "Currently out of stock.";
-      } else {
-        els.addCartBtn.disabled = false;
-        els.buyNowBtn.disabled = false;
       }
     } catch (e) {
       els.modalMsg.textContent = "Failed to load product details.";
-    }
-  }
-
-  async function handleCheckoutAction(goDirectlyToCheckout) {
-    if (!state.activeProduct || !state.selectedSize) return;
-    els.addCartBtn.disabled = true;
-    els.buyNowBtn.disabled = true;
-    els.modalMsg.style.color = "#374151";
-    els.modalMsg.textContent = "Preparing your order...";
-
-    try {
-      // 1. Ask CartBridge to JIT-sync this product & return its Shopify Variant ID
-      const prepRes = await fetch(`${API_BASE}/api/shopify/prepare-cart`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          slug: state.activeProduct.slug,
-          size: state.selectedSize,
-          store_url: SOURCE_URL
-        })
-      });
-      const prepJson = await prepRes.json();
-      if (prepJson.status !== "success" || !prepJson.data?.variant_id) {
-        throw new Error(prepJson.message || "Could not prepare item for cart");
-      }
-
-      // 2. Add the Shopify Variant ID to Shopify's native cart
-      const cartRes = await fetch("/cart/add.js", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          items: [{ id: prepJson.data.variant_id, quantity: 1 }]
-        })
-      });
-      if (!cartRes.ok) throw new Error("Shopify cart rejected item; please try again.");
-
-      if (goDirectlyToCheckout) {
-        window.location.href = "/checkout";
-      } else {
-        els.modalMsg.style.color = "#059669";
-        els.modalMsg.textContent = "Added to cart!";
-        setTimeout(() => {
-          window.location.href = "/cart";
-        }, 600);
-      }
-    } catch (err) {
-      els.modalMsg.style.color = "#dc2626";
-      els.modalMsg.textContent = err.message;
-      els.addCartBtn.disabled = false;
-      els.buyNowBtn.disabled = false;
     }
   }
 
@@ -778,9 +681,6 @@
   els.modal.addEventListener("click", (e) => {
     if (e.target === els.modal) els.modal.classList.remove("open");
   });
-
-  els.addCartBtn.addEventListener("click", () => handleCheckoutAction(false));
-  els.buyNowBtn.addEventListener("click", () => handleCheckoutAction(true));
 
   // Initial Load when customer visits the store
   loadBanners();

@@ -14,7 +14,6 @@ const { getHomePageData, getBanners, normalizeProduct } = require('./home');
 const { getProductDetail } = require('./product');
 const { getProductsByCategory } = require('./category_products');
 const { searchProducts } = require('./search');
-const { prepareCartVariant } = require('./shopify_sync');
 
 const PORT = process.env.PORT || 3000;
 const HOST = '0.0.0.0'; // Essential for Render container binding
@@ -25,32 +24,10 @@ function sendJson(res, statusCode, data) {
         'Content-Type': 'application/json',
         'Content-Length': Buffer.byteLength(jsonStr),
         'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+        'Access-Control-Allow-Methods': 'GET, OPTIONS',
         'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Store-URL'
     });
     res.end(jsonStr);
-}
-
-function readJsonBody(req) {
-    return new Promise((resolve, reject) => {
-        let body = '';
-        req.on('data', chunk => {
-            body += chunk;
-            if (body.length > 1e6) {
-                req.destroy();
-                reject(new Error('Request body too large'));
-            }
-        });
-        req.on('end', () => {
-            if (!body) return resolve({});
-            try {
-                resolve(JSON.parse(body));
-            } catch {
-                reject(new Error('Invalid JSON body'));
-            }
-        });
-        req.on('error', reject);
-    });
 }
 
 /**
@@ -65,7 +42,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'OPTIONS') {
         res.writeHead(204, {
             'Access-Control-Allow-Origin': '*',
-            'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+            'Access-Control-Allow-Methods': 'GET, OPTIONS',
             'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Store-URL'
         });
         return res.end();
@@ -123,12 +100,6 @@ const server = http.createServer(async (req, res) => {
                         method: 'GET',
                         path: '/api/product?url=<full_product_url_or_slug>',
                         description: 'Fetch complete product details with Shopify variants and full CDN gallery'
-                    },
-                    {
-                        method: 'POST',
-                        path: '/api/shopify/prepare-cart',
-                        body: '{ slug, size, url }',
-                        description: 'Just-in-time Shopify variant lookup/creation for native Add to Cart'
                     }
                 ]
             });
@@ -227,24 +198,6 @@ const server = http.createServer(async (req, res) => {
         if (pathname === '/api/categories/tree' && req.method === 'GET') {
             const tree = await getCategoryTree(storeUrl);
             return sendJson(res, 200, { status: 'success', total: tree.length, data: tree });
-        }
-
-        // 6. Just-In-Time Shopify Cart Preparation (Customer clicks Add to Cart / Buy Now)
-        if (pathname === '/api/shopify/prepare-cart' && req.method === 'POST') {
-            const body = await readJsonBody(req);
-            const target = body.slug || body.url;
-            if (!target) {
-                return sendJson(res, 400, {
-                    status: 'error',
-                    message: 'Missing required field: slug or url'
-                });
-            }
-            const customSource = body.store_url || storeUrl;
-            const cartInfo = await prepareCartVariant(target, body.size || null, customSource);
-            return sendJson(res, 200, {
-                status: 'success',
-                data: cartInfo
-            });
         }
 
         // 404 Fallback
