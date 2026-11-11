@@ -19,7 +19,7 @@ function normalizeProduct(raw) {
         compare_at_price: oldPrice,
         discount_percent: discount,
         image_url: raw.image ? `${CDN.PRODUCT_LG}${raw.image}` : null,
-        sizes: (raw.sizes || []).map(s => s.size).filter(Boolean),
+        sizes: (raw.sizes || []).map(s => s.sizeName || s.size).filter(Boolean),
         category_id: raw.categoryId,
         in_stock: raw.stock !== 0
     };

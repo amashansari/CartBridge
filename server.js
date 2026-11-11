@@ -1,6 +1,6 @@
 /**
  * Universal Multi-Brand Catalog API Server
- * Ready for Render deployment & local use.
+ * Ready for Render deployment & on-demand Shopify storefront integration.
  * 
  * Simply pass `?url=https://targetstore.com` to query ANY brand.
  * Auto-discovers AES-GCM keys on the fly.
@@ -8,11 +8,13 @@
 
 const http = require('http');
 const url = require('url');
+const { dynamicApiRequest } = require('./client');
 const { getCategories, getCategoryTree } = require('./categories');
-const { getHomePageData, getBanners } = require('./home');
+const { getHomePageData, getBanners, normalizeProduct } = require('./home');
 const { getProductDetail } = require('./product');
 const { getProductsByCategory } = require('./category_products');
 const { searchProducts } = require('./search');
+const { prepareCartVariant } = require('./shopify_sync');
 
 const PORT = process.env.PORT || 3000;
 const HOST = '0.0.0.0'; // Essential for Render container binding
@@ -29,11 +31,33 @@ function sendJson(res, statusCode, data) {
     res.end(jsonStr);
 }
 
+function readJsonBody(req) {
+    return new Promise((resolve, reject) => {
+        let body = '';
+        req.on('data', chunk => {
+            body += chunk;
+            if (body.length > 1e6) {
+                req.destroy();
+                reject(new Error('Request body too large'));
+            }
+        });
+        req.on('end', () => {
+            if (!body) return resolve({});
+            try {
+                resolve(JSON.parse(body));
+            } catch {
+                reject(new Error('Invalid JSON body'));
+            }
+        });
+        req.on('error', reject);
+    });
+}
+
 /**
  * Extracts store URL from request query (?url=... or ?store=...) or header (X-Store-URL).
  */
 function resolveStoreUrl(req, query) {
-    return query.url || query.store || req.headers['x-store-url'] || 'https://shoegasm.in';
+    return query.url || query.store || req.headers['x-store-url'] || process.env.SOURCE_STORE_URL || 'https://shoegasm.in';
 }
 
 const server = http.createServer(async (req, res) => {
@@ -69,6 +93,12 @@ const server = http.createServer(async (req, res) => {
                 endpoints: [
                     {
                         method: 'GET',
+                        path: '/api/products?url=<store_url>&page=1&limit=20',
+                        params: 'page, limit, sort, minPrice, maxPrice, category',
+                        description: 'Fetch paginated catalog products on demand'
+                    },
+                    {
+                        method: 'GET',
                         path: '/api/categories?url=<store_url>',
                         description: 'Fetch all product categories for any store'
                     },
@@ -93,8 +123,53 @@ const server = http.createServer(async (req, res) => {
                         method: 'GET',
                         path: '/api/product?url=<full_product_url_or_slug>',
                         description: 'Fetch complete product details with Shopify variants and full CDN gallery'
+                    },
+                    {
+                        method: 'POST',
+                        path: '/api/shopify/prepare-cart',
+                        body: '{ slug, size, url }',
+                        description: 'Just-in-time Shopify variant lookup/creation for native Add to Cart'
                     }
                 ]
+            });
+        }
+
+        // 0. Paginated All Products (supports optional ?category=... or ?q=...)
+        if (pathname === '/api/products' && req.method === 'GET') {
+            if (query.category) {
+                const result = await getProductsByCategory(storeUrl, query.category, query);
+                return sendJson(res, 200, { status: 'success', data: result });
+            }
+            if (query.q || query.query) {
+                const result = await searchProducts(storeUrl, query.q || query.query, query);
+                return sendJson(res, 200, { status: 'success', data: result });
+            }
+
+            const page = Math.max(1, parseInt(query.page, 10) || 1);
+            const limit = Math.min(100, Math.max(1, parseInt(query.limit || query.per_page, 10) || 20));
+            const sort = query.sort || query.orderby || 'new';
+
+            const payload = { page, per_page: limit, orderby: sort, with_count: 1 };
+            if (query.minPrice !== undefined && query.minPrice !== '') payload.min_price = Number(query.minPrice);
+            if (query.maxPrice !== undefined && query.maxPrice !== '') payload.max_price = Number(query.maxPrice);
+
+            const response = await dynamicApiRequest(storeUrl, 'category-products', payload, true);
+            const rawList = response.data?.data || [];
+            const products = rawList.map(normalizeProduct);
+            const total = response.data?.in_stock_count ?? response.data?.total_product ?? products.length;
+
+            return sendJson(res, 200, {
+                status: 'success',
+                data: {
+                    store_url: storeUrl,
+                    pagination: {
+                        page,
+                        limit,
+                        total_in_stock: total,
+                        has_more: page * limit < total
+                    },
+                    products
+                }
             });
         }
 
@@ -154,6 +229,24 @@ const server = http.createServer(async (req, res) => {
             return sendJson(res, 200, { status: 'success', total: tree.length, data: tree });
         }
 
+        // 6. Just-In-Time Shopify Cart Preparation (Customer clicks Add to Cart / Buy Now)
+        if (pathname === '/api/shopify/prepare-cart' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            const target = body.slug || body.url;
+            if (!target) {
+                return sendJson(res, 400, {
+                    status: 'error',
+                    message: 'Missing required field: slug or url'
+                });
+            }
+            const customSource = body.store_url || storeUrl;
+            const cartInfo = await prepareCartVariant(target, body.size || null, customSource);
+            return sendJson(res, 200, {
+                status: 'success',
+                data: cartInfo
+            });
+        }
+
         // 404 Fallback
         sendJson(res, 404, {
             status: 'error',
@@ -172,6 +265,6 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, HOST, () => {
     console.log(`\n======================================================`);
     console.log(` Multi-Brand Catalog API running at http://${HOST}:${PORT}`);
-    console.log(` Ready for Render deployment & local queries!`);
+    console.log(` Ready for Render deployment & on-demand Shopify storefront!`);
     console.log(`======================================================\n`);
 });
