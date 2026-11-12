@@ -1,0 +1,267 @@
+/**
+ * Stateless AES-256-GCM Token Manager for CartBridge
+ *
+ * Manages:
+ * 1. Merchant Store Keys (`cb_key_v1_...`): { source_url, shopify_store, shopify_token, webhook_secret }
+ * 2. Shopper Sessions (`cb_sess_v1_...`): { storeUrl, token, user, cookies }
+ *
+ * Zero database, zero local files, zero plaintext credential leakage.
+ */
+
+const crypto = require('crypto');
+
+const KEY_PREFIX = 'cb_key_v1_';
+const SESSION_PREFIX = 'cb_sess_v1_';
+const DEV_FALLBACK_SECRET = 'cartbridge-dev-only-master-key-change-in-render';
+let warnedFallback = false;
+
+class HttpError extends Error {
+    constructor(statusCode, message, details = null) {
+        super(message);
+        this.statusCode = statusCode || 500;
+        this.details = details;
+    }
+}
+
+function isMasterKeyConfigured() {
+    return Boolean(process.env.MASTER_KEY && String(process.env.MASTER_KEY).trim().length >= 8);
+}
+
+function getMasterKeyBuffer() {
+    const configured = isMasterKeyConfigured();
+    if (!configured && !warnedFallback) {
+        warnedFallback = true;
+        console.warn('[SECURITY WARNING] MASTER_KEY env var is not set; using dev fallback key. Set MASTER_KEY in Render Environment Variables!');
+    }
+    const secret = configured ? String(process.env.MASTER_KEY).trim() : DEV_FALLBACK_SECRET;
+    return crypto.createHash('sha256').update(secret).digest();
+}
+
+function sealToken(prefix, payloadObj) {
+    const json = JSON.stringify(payloadObj);
+    const key = getMasterKeyBuffer();
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const encrypted = Buffer.concat([cipher.update(json, 'utf8'), cipher.final()]);
+    const authTag = cipher.getAuthTag();
+    const packed = Buffer.concat([iv, authTag, encrypted]).toString('base64url');
+    return `${prefix}${packed}`;
+}
+
+function unsealToken(tokenStr, prefix, label = 'token') {
+    if (!tokenStr || typeof tokenStr !== 'string' || !tokenStr.startsWith(prefix)) {
+        throw new HttpError(400, `Invalid or missing ${label}`);
+    }
+    try {
+        const rawBase64 = tokenStr.slice(prefix.length);
+        const packed = Buffer.from(rawBase64, 'base64url');
+        if (packed.length < 29) {
+            throw new Error(`Malformed ${label}`);
+        }
+        const iv = packed.subarray(0, 12);
+        const authTag = packed.subarray(12, 28);
+        const ciphertext = packed.subarray(28);
+
+        const key = getMasterKeyBuffer();
+        const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+        decipher.setAuthTag(authTag);
+        const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+        return JSON.parse(decrypted);
+    } catch {
+        throw new HttpError(401, `Invalid, expired, or tampered ${label}. Please reconnect or log in again.`);
+    }
+}
+
+/**
+ * Normalizes a Cartpe/Shoegasm source store URL to its origin.
+ */
+function normalizeUrl(input) {
+    if (!input || !String(input).trim()) return '';
+    let u = String(input).trim();
+    if (!u.startsWith('http://') && !u.startsWith('https://')) {
+        u = 'https://' + u;
+    }
+    let parsed;
+    try {
+        parsed = new URL(u);
+    } catch {
+        throw new HttpError(400, 'Invalid Source Store URL. Example: https://shoegasm.in');
+    }
+    if (!parsed.hostname || !parsed.hostname.includes('.')) {
+        throw new HttpError(400, 'Invalid Source Store URL domain. Example: https://shoegasm.in');
+    }
+    return parsed.origin;
+}
+
+/**
+ * Normalizes Shopify store domain formats into `<handle>.myshopify.com` or domain.
+ */
+function normalizeShopifyDomain(input) {
+    if (!input || !String(input).trim()) return '';
+    let raw = String(input).trim().toLowerCase();
+
+    const adminMatch = raw.match(/admin\.shopify\.com\/store\/([a-z0-9-]+)/i);
+    if (adminMatch) {
+        return `${adminMatch[1]}.myshopify.com`;
+    }
+
+    raw = raw.replace(/^https?:\/\//, '').split('/')[0].split('?')[0].trim();
+    if (!raw) return '';
+
+    if (!raw.includes('.')) {
+        raw = `${raw}.myshopify.com`;
+    }
+
+    if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(raw)) {
+        throw new HttpError(400, 'Invalid Shopify store domain. Example: your-store.myshopify.com');
+    }
+
+    return raw;
+}
+
+/**
+ * Creates a stateless encrypted store_key (`cb_key_v1_...`) safe to embed in Shopify Theme settings.
+ */
+function createStoreKey(config) {
+    const cleanSource = normalizeUrl(config.source_url);
+    const cleanShop = normalizeShopifyDomain(config.shopify_store);
+    const cleanToken = String(config.shopify_token || '').trim();
+    const cleanWebhookSecret = String(config.webhook_secret || '').trim();
+
+    if (!cleanSource || !cleanShop || !cleanToken) {
+        throw new HttpError(400, 'source_url, shopify_store, and shopify_token are all required');
+    }
+
+    const payload = {
+        v: 1,
+        s: cleanSource,
+        d: cleanShop,
+        t: cleanToken
+    };
+    if (cleanWebhookSecret) {
+        payload.w = cleanWebhookSecret;
+    }
+
+    return sealToken(KEY_PREFIX, payload);
+}
+
+/**
+ * Decodes a `cb_key_v1_...` token into { source_url, shopify_store, shopify_token, webhook_secret }.
+ */
+function decodeStoreKey(storeKey) {
+    const parsed = unsealToken(storeKey, KEY_PREFIX, 'store_key');
+    if (!parsed?.s || !parsed?.d || !parsed?.t) {
+        throw new HttpError(400, 'Incomplete store_key payload');
+    }
+    return {
+        source_url: parsed.s,
+        shopify_store: parsed.d,
+        shopify_token: parsed.t,
+        webhook_secret: parsed.w || ''
+    };
+}
+
+/**
+ * Extracts store_key from query, headers, or body, falling back to server env vars when absent.
+ */
+function resolveMerchantConfig({ storeKey = '', sourceUrl = '', query = {}, headers = {}, body = {} } = {}) {
+    const rawKey = String(
+        storeKey || body.store_key || query.store_key || headers['x-cb-store-key'] || ''
+    ).trim();
+
+    if (rawKey) {
+        return {
+            store_key: rawKey,
+            ...decodeStoreKey(rawKey)
+        };
+    }
+
+    const resolvedSource = normalizeUrl(
+        sourceUrl || body.url || body.store || query.url || query.store || headers['x-store-url'] || process.env.SOURCE_STORE_URL || 'https://shoegasm.in'
+    );
+    const envShop = process.env.SHOPIFY_STORE_DOMAIN || process.env.SHOPIFY_STORE || '';
+    const envToken = process.env.SHOPIFY_ADMIN_TOKEN || process.env.SHOPIFY_ACCESS_TOKEN || '';
+    const envWebhookSecret = process.env.SHOPIFY_WEBHOOK_SECRET || process.env.SHOPIFY_API_SECRET || process.env.SHOPIFY_CLIENT_SECRET || '';
+
+    return {
+        store_key: '',
+        source_url: resolvedSource,
+        shopify_store: envShop ? normalizeShopifyDomain(envShop) : '',
+        shopify_token: String(envToken || '').trim(),
+        webhook_secret: String(envWebhookSecret || '').trim()
+    };
+}
+
+/**
+ * Compacts user metadata so session tokens remain lightweight inside Shopify Draft Order note_attributes.
+ */
+function compactUser(user) {
+    if (!user || typeof user !== 'object') return null;
+    return {
+        user_id: user.user_id || user.id || null,
+        first_name: user.first_name || '',
+        last_name: user.last_name || '',
+        mobile_no: user.mobile_no || user.mobile || '',
+        email: user.email || ''
+    };
+}
+
+/**
+ * Encrypts a shopper's Cartpe/Shoegasm session into an opaque token (`cb_sess_v1_...`).
+ */
+function createSessionToken({ storeUrl, token = '', user = null, cookies = {} }) {
+    const cleanSource = normalizeUrl(storeUrl || 'https://shoegasm.in');
+    return sealToken(SESSION_PREFIX, {
+        v: 1,
+        s: cleanSource,
+        t: token || '',
+        u: compactUser(user),
+        c: cookies && typeof cookies === 'object' ? cookies : {}
+    });
+}
+
+/**
+ * Decrypts a `cb_sess_v1_...` shopper session token.
+ */
+function decodeSessionToken(sessionToken) {
+    const parsed = unsealToken(sessionToken, SESSION_PREFIX, 'shopper session');
+    return {
+        storeUrl: parsed.s,
+        token: parsed.t || '',
+        user: parsed.u || null,
+        cookies: parsed.c && typeof parsed.c === 'object' ? parsed.c : {},
+        isAuthenticated: Boolean(parsed.t && parsed.u?.user_id)
+    };
+}
+
+/**
+ * Extracts raw session token string from headers / query / body, if present.
+ */
+function extractRawSessionToken(req, body = {}, query = {}) {
+    const authHeader = req?.headers?.authorization || '';
+    if (authHeader.toLowerCase().startsWith('bearer ')) {
+        const candidate = authHeader.slice(7).trim();
+        if (candidate.startsWith(SESSION_PREFIX)) return candidate;
+    }
+    const headerSess = req?.headers?.['x-cb-session'];
+    if (headerSess && String(headerSess).trim()) return String(headerSess).trim();
+    if (body?.session && String(body.session).trim()) return String(body.session).trim();
+    if (query?.session && String(query.session).trim()) return String(query.session).trim();
+    return '';
+}
+
+module.exports = {
+    HttpError,
+    KEY_PREFIX,
+    SESSION_PREFIX,
+    isMasterKeyConfigured,
+    normalizeUrl,
+    normalizeShopifyDomain,
+    createStoreKey,
+    decodeStoreKey,
+    resolveMerchantConfig,
+    compactUser,
+    createSessionToken,
+    decodeSessionToken,
+    extractRawSessionToken
+};

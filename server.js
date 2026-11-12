@@ -1,111 +1,234 @@
 /**
- * Universal Multi-Brand Catalog API Server
+ * Universal Multi-Brand Catalog, Shopper Session & Order Relay API Server
  * Ready for Render deployment & on-demand Shopify storefront integration.
- * 
- * Simply pass `?url=https://targetstore.com` to query ANY brand.
- * Auto-discovers AES-GCM keys on the fly.
+ *
+ * Zero database & zero local/Shopify product storage:
+ * - Catalog, OTP login, cart, past orders & COD placement run live via target store.
+ * - Multi-store Shopify credentials & shopper sessions are sealed statelessly via MASTER_KEY.
  */
 
+const fs = require('fs');
+const path = require('path');
 const http = require('http');
 const url = require('url');
-const { dynamicApiRequest } = require('./client');
+
+// Lightweight zero-dependency .env loader (Render env vars take priority if already set)
+(function loadLocalEnv() {
+    try {
+        const envPath = path.join(__dirname, '.env');
+        if (!fs.existsSync(envPath)) return;
+        const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+        for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed || trimmed.startsWith('#')) continue;
+            const eqIdx = trimmed.indexOf('=');
+            if (eqIdx <= 0) continue;
+            const key = trimmed.slice(0, eqIdx).trim();
+            let val = trimmed.slice(eqIdx + 1).trim();
+            if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+                val = val.slice(1, -1);
+            }
+            if (process.env[key] === undefined) {
+                process.env[key] = val;
+            }
+        }
+    } catch {
+        // Non-fatal
+    }
+})();
+
 const { getCategories, getCategoryTree } = require('./categories');
+const { dynamicApiRequest } = require('./client');
 const { getHomePageData, getBanners, normalizeProduct } = require('./home');
 const { getProductDetail } = require('./product');
 const { getProductsByCategory } = require('./category_products');
 const { searchProducts } = require('./search');
+const {
+    HttpError,
+    resolveMerchantConfig,
+    extractRawSessionToken
+} = require('./store_key');
+const {
+    buildSessionContext,
+    sendOtp,
+    verifyOtp,
+    getCart,
+    addToCart,
+    updateCartQty,
+    removeCartItem,
+    getSavedAddress,
+    getPastOrders,
+    cancelOrder,
+    placeSourceOrder
+} = require('./shopper_service');
+const {
+    createShopifyDraftCheckout,
+    handleShopifyOrderWebhook,
+    verifyMerchantSetupAndGenerateKey
+} = require('./shopify_bridge');
+const { renderSetupPage } = require('./setup_ui');
 
 const PORT = process.env.PORT || 3000;
-const HOST = '0.0.0.0'; // Essential for Render container binding
+const HOST = '0.0.0.0';
+
+const CORS_HEADERS = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Store-URL, X-CB-Session, X-CB-Store-Key'
+};
 
 function sendJson(res, statusCode, data) {
     const jsonStr = JSON.stringify(data, null, 2);
     res.writeHead(statusCode, {
+        ...CORS_HEADERS,
         'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(jsonStr),
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Store-URL'
+        'Content-Length': Buffer.byteLength(jsonStr)
     });
     res.end(jsonStr);
 }
 
+function sendHtml(res, statusCode, htmlStr) {
+    res.writeHead(statusCode, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Length': Buffer.byteLength(htmlStr)
+    });
+    res.end(htmlStr);
+}
+
+function readRawBody(req, maxBytes = 2 * 1024 * 1024) {
+    return new Promise((resolve, reject) => {
+        const chunks = [];
+        let total = 0;
+        req.on('data', chunk => {
+            total += chunk.length;
+            if (total > maxBytes) {
+                reject(new HttpError(413, 'Request body too large'));
+                req.destroy();
+                return;
+            }
+            chunks.push(chunk);
+        });
+        req.on('end', () => resolve(Buffer.concat(chunks)));
+        req.on('error', reject);
+    });
+}
+
+function parseJsonBuffer(rawBuf) {
+    const str = rawBuf.toString('utf8').trim();
+    if (!str) return {};
+    try {
+        return JSON.parse(str);
+    } catch {
+        throw new HttpError(400, 'Invalid JSON payload');
+    }
+}
+
 /**
- * Extracts store URL from request query (?url=... or ?store=...) or header (X-Store-URL).
+ * Resolves source store URL from query, store_key, body, header, or default.
  */
-function resolveStoreUrl(req, query) {
-    return query.url || query.store || req.headers['x-store-url'] || process.env.SOURCE_STORE_URL || 'https://shoegasm.in';
+function resolveStoreUrl(req, query, body = {}) {
+    const merchant = resolveMerchantConfig({ query, headers: req.headers, body });
+    return merchant.source_url;
+}
+
+/**
+ * Resolves both merchant config (for Shopify Draft Orders) and shopper session context.
+ */
+function resolveShopperAndMerchant(req, query, body = {}) {
+    const merchant = resolveMerchantConfig({ query, headers: req.headers, body });
+    const rawSession = extractRawSessionToken(req, body, query);
+    const session = buildSessionContext({
+        sessionToken: rawSession,
+        storeUrl: merchant.source_url
+    });
+    return { merchant, session };
 }
 
 const server = http.createServer(async (req, res) => {
-    // Handle CORS preflight
     if (req.method === 'OPTIONS') {
-        res.writeHead(204, {
-            'Access-Control-Allow-Origin': '*',
-            'Access-Control-Allow-Methods': 'GET, OPTIONS',
-            'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Store-URL'
-        });
+        res.writeHead(204, CORS_HEADERS);
         return res.end();
     }
 
     const parsedUrl = url.parse(req.url, true);
     const pathname = parsedUrl.pathname.replace(/\/$/, '') || '/';
     const query = parsedUrl.query;
-    const storeUrl = resolveStoreUrl(req, query);
-
-    console.log(`[${new Date().toISOString()}] ${req.method} ${req.url} (Store: ${storeUrl})`);
 
     try {
-        // Health check for Render
+        // ------------------------------------------------------------
+        // Shopify Orders Webhook (MUST verify raw body bytes before JSON parse)
+        // ------------------------------------------------------------
+        if (pathname === '/api/webhooks/shopify/orders-create' && req.method === 'POST') {
+            const rawBody = await readRawBody(req);
+            const result = await handleShopifyOrderWebhook(rawBody, req.headers, query);
+            return sendJson(res, 200, { status: 'success', data: result });
+        }
+
+        const rawBody = req.method === 'POST' ? await readRawBody(req) : Buffer.alloc(0);
+        const body = req.method === 'POST' ? parseJsonBuffer(rawBody) : {};
+        const storeUrl = resolveStoreUrl(req, query, body);
+
+        console.log(`[${new Date().toISOString()}] ${req.method} ${pathname} (Store: ${storeUrl})`);
+
+        // Health Check
         if (pathname === '/health' && req.method === 'GET') {
             return sendJson(res, 200, { status: 'healthy', uptime: process.uptime() });
         }
 
-        // Welcome / Documentation Index
+        // Merchant Onboarding UI
+        if (pathname === '/setup' && req.method === 'GET') {
+            const proto = req.headers['x-forwarded-proto'] || 'https';
+            const host = req.headers.host || '';
+            const callbackBase = host ? `${proto}://${host}` : '';
+            return sendHtml(res, 200, renderSetupPage(callbackBase));
+        }
+
+        if (pathname === '/api/setup/store-key' && req.method === 'POST') {
+            const proto = req.headers['x-forwarded-proto'] || 'https';
+            const host = req.headers.host || '';
+            const defaultBase = host ? `${proto}://${host}` : '';
+            const result = await verifyMerchantSetupAndGenerateKey({
+                source_url: body.source_url,
+                shopify_store: body.shopify_store,
+                shopify_token: body.shopify_token,
+                webhook_secret: body.webhook_secret || '',
+                callback_base_url: body.callback_base_url || defaultBase
+            });
+            return sendJson(res, 200, { status: 'success', data: result });
+        }
+
+        // Welcome / Endpoint Directory
         if (pathname === '/' && req.method === 'GET') {
             return sendJson(res, 200, {
                 status: 'success',
-                message: 'Universal Multi-Brand Catalog API is running!',
-                usage_tip: 'Pass ?url=<brand_store_url> on any endpoint to query that brand. Defaults to https://shoegasm.in if omitted.',
+                message: 'CartBridge Multi-Brand Catalog, Login & Order Gateway is running!',
                 endpoints: [
-                    {
-                        method: 'GET',
-                        path: '/api/products?url=<store_url>&page=1&limit=20',
-                        params: 'page, limit, sort, minPrice, maxPrice, category',
-                        description: 'Fetch paginated catalog products on demand'
-                    },
-                    {
-                        method: 'GET',
-                        path: '/api/categories?url=<store_url>',
-                        description: 'Fetch all product categories for any store'
-                    },
-                    {
-                        method: 'GET',
-                        path: '/api/home?url=<store_url>',
-                        description: 'Fetch full homepage (banners, top categories, trending products) for any store'
-                    },
-                    {
-                        method: 'GET',
-                        path: '/api/search?url=<store_url>&q=<keyword>',
-                        params: 'q, page, limit, sort, minPrice, maxPrice',
-                        description: 'Search catalog by keyword for any store'
-                    },
-                    {
-                        method: 'GET',
-                        path: '/api/categories/:slugOrId/products?url=<store_url>',
-                        params: 'page, limit, sort, minPrice, maxPrice, search',
-                        description: 'Fetch products inside a category by slug or numeric ID'
-                    },
-                    {
-                        method: 'GET',
-                        path: '/api/product?url=<full_product_url_or_slug>',
-                        description: 'Fetch complete product details with Shopify variants and full CDN gallery'
-                    }
+                    { method: 'GET', path: '/setup', description: 'Stateless multi-store merchant setup & store_key generator' },
+                    { method: 'GET', path: '/api/products?url=<store_url>&page=1&limit=20', description: 'Live catalog products' },
+                    { method: 'GET', path: '/api/categories?url=<store_url>', description: 'Live categories' },
+                    { method: 'GET', path: '/api/categories/:slugOrId/products?url=<store_url>', description: 'Category products' },
+                    { method: 'GET', path: '/api/search?url=<store_url>&q=<keyword>', description: 'Catalog search' },
+                    { method: 'GET', path: '/api/product?url=<slug_or_url>', description: 'Full product details & sizes' },
+                    { method: 'GET', path: '/api/home?url=<store_url>', description: 'Homepage banners & trending' },
+                    { method: 'POST', path: '/api/auth/send-otp', description: 'Send 4-digit OTP to shopper mobile number' },
+                    { method: 'POST', path: '/api/auth/verify-otp', description: 'Verify OTP and return stateless cb_session' },
+                    { method: 'GET', path: '/api/auth/me', description: 'Current shopper profile & saved shipping address' },
+                    { method: 'GET', path: '/api/cart', description: 'Fetch live cart items & payment flags' },
+                    { method: 'POST', path: '/api/cart/add', description: 'Add item/size to live source cart' },
+                    { method: 'POST', path: '/api/cart/update', description: 'Update item quantity in live source cart' },
+                    { method: 'POST', path: '/api/cart/remove', description: 'Remove item from live source cart' },
+                    { method: 'GET', path: '/api/orders', description: 'Fetch logged-in shopper past orders' },
+                    { method: 'POST', path: '/api/orders/cancel', description: 'Cancel an eligible order' },
+                    { method: 'POST', path: '/api/checkout/shopify-draft', description: 'Create zero-storage Shopify Draft Order (invoice_url)' },
+                    { method: 'POST', path: '/api/checkout/order', description: 'Place source COD order directly (Phase 2 Prepaid hook ready)' },
+                    { method: 'POST', path: '/api/webhooks/shopify/orders-create', description: 'Shopify orders/create webhook relay -> Source Store' }
                 ]
             });
         }
 
-        // 0. Paginated All Products (supports optional ?category=... or ?q=...)
+        // ============================================================
+        // CATALOG READ ROUTES (Unchanged behavior)
+        // ============================================================
         if (pathname === '/api/products' && req.method === 'GET') {
             if (query.category) {
                 const result = await getProductsByCategory(storeUrl, query.category, query);
@@ -133,25 +256,18 @@ const server = http.createServer(async (req, res) => {
                 status: 'success',
                 data: {
                     store_url: storeUrl,
-                    pagination: {
-                        page,
-                        limit,
-                        total_in_stock: total,
-                        has_more: page * limit < total
-                    },
+                    pagination: { page, limit, total_in_stock: total, has_more: page * limit < total },
                     products
                 }
             });
         }
 
-        // 1. Search Endpoint
         if (pathname === '/api/search' && req.method === 'GET') {
             const searchTerm = query.q || query.query || query.search || '';
             const result = await searchProducts(storeUrl, searchTerm, query);
             return sendJson(res, 200, { status: 'success', data: result });
         }
 
-        // 2. Products by Category Endpoint
         const categoryMatch = pathname.match(/^\/api\/categor(?:y|ies)\/([^\/]+)\/products$/);
         if (categoryMatch && req.method === 'GET') {
             const identifier = decodeURIComponent(categoryMatch[1]);
@@ -159,16 +275,13 @@ const server = http.createServer(async (req, res) => {
             return sendJson(res, 200, { status: 'success', data: result });
         }
 
-        // 3. Product Detail Endpoint (supports ?url=<full_link_or_slug> or ?slug=...)
         if (pathname === '/api/product' && req.method === 'GET') {
             const target = query.url || query.slug;
             if (!target) {
-                return sendJson(res, 400, {
-                    status: 'error',
-                    message: 'Missing parameter: ?url=<full_product_url> or ?slug=<slug>'
-                });
+                throw new HttpError(400, 'Missing parameter: ?url=<full_product_url> or ?slug=<slug>');
             }
-            const product = await getProductDetail(target, query.store);
+            const overrideStore = query.store || (String(target).startsWith('http') ? null : storeUrl);
+            const product = await getProductDetail(target, overrideStore);
             return sendJson(res, 200, { status: 'success', data: product });
         }
 
@@ -178,7 +291,6 @@ const server = http.createServer(async (req, res) => {
             return sendJson(res, 200, { status: 'success', data: product });
         }
 
-        // 4. Homepage Endpoint
         if (pathname === '/api/home' && req.method === 'GET') {
             const homeData = await getHomePageData(storeUrl);
             return sendJson(res, 200, { status: 'success', data: homeData });
@@ -189,7 +301,6 @@ const server = http.createServer(async (req, res) => {
             return sendJson(res, 200, { status: 'success', total: banners.length, data: banners });
         }
 
-        // 5. Categories Endpoint
         if (pathname === '/api/categories' && req.method === 'GET') {
             const categories = await getCategories(storeUrl);
             return sendJson(res, 200, { status: 'success', total: categories.length, data: categories });
@@ -200,6 +311,162 @@ const server = http.createServer(async (req, res) => {
             return sendJson(res, 200, { status: 'success', total: tree.length, data: tree });
         }
 
+        // ============================================================
+        // SHOPPER AUTH ROUTES (OTP Login)
+        // ============================================================
+        if (pathname === '/api/auth/send-otp' && req.method === 'POST') {
+            const { session } = resolveShopperAndMerchant(req, query, body);
+            const result = await sendOtp(session, { mobile_no: body.mobile_no, resend: body.resend });
+            return sendJson(res, 200, { status: 'success', data: result });
+        }
+
+        if (pathname === '/api/auth/verify-otp' && req.method === 'POST') {
+            const { session } = resolveShopperAndMerchant(req, query, body);
+            const result = await verifyOtp(session, { mobile_no: body.mobile_no, otp: body.otp });
+            return sendJson(res, 200, {
+                status: 'success',
+                data: {
+                    user: result.user,
+                    session_token: result.session_token,
+                    message: result.message
+                }
+            });
+        }
+
+        if (pathname === '/api/auth/me' && req.method === 'GET') {
+            const { session } = resolveShopperAndMerchant(req, query, body);
+            if (!session.isAuthenticated) {
+                return sendJson(res, 200, { status: 'success', data: { authenticated: false, user: null, address: null } });
+            }
+            const profile = await getSavedAddress(session);
+            return sendJson(res, 200, {
+                status: 'success',
+                data: {
+                    authenticated: true,
+                    user: profile.session?.user || session.user,
+                    address: profile.address,
+                    session_token: profile.session_token
+                }
+            });
+        }
+
+        // ============================================================
+        // LIVE CART ROUTES
+        // ============================================================
+        if (pathname === '/api/cart' && req.method === 'GET') {
+            const { session } = resolveShopperAndMerchant(req, query, body);
+            const result = await getCart(session);
+            return sendJson(res, 200, {
+                status: 'success',
+                data: {
+                    ...result.cart,
+                    authenticated: result.session.isAuthenticated,
+                    session_token: result.session_token
+                }
+            });
+        }
+
+        if (pathname === '/api/cart/add' && req.method === 'POST') {
+            const { session } = resolveShopperAndMerchant(req, query, body);
+            const result = await addToCart(session, {
+                product_id: body.product_id,
+                slug: body.slug,
+                size_id: body.size_id,
+                size_name: body.size_name || body.size,
+                qty: body.qty || body.quantity || 1,
+                color: body.color || 0
+            });
+            return sendJson(res, 200, {
+                status: 'success',
+                message: result.message,
+                data: {
+                    ...result.cart,
+                    session_token: result.session_token
+                }
+            });
+        }
+
+        if (pathname === '/api/cart/update' && req.method === 'POST') {
+            const { session } = resolveShopperAndMerchant(req, query, body);
+            const result = await updateCartQty(session, { cart_id: body.cart_id, qty: body.qty });
+            return sendJson(res, 200, {
+                status: 'success',
+                message: result.message,
+                data: {
+                    ...result.cart,
+                    session_token: result.session_token
+                }
+            });
+        }
+
+        if (pathname === '/api/cart/remove' && req.method === 'POST') {
+            const { session } = resolveShopperAndMerchant(req, query, body);
+            const result = await removeCartItem(session, { cart_id: body.cart_id });
+            return sendJson(res, 200, {
+                status: 'success',
+                message: result.message,
+                data: {
+                    ...result.cart,
+                    session_token: result.session_token
+                }
+            });
+        }
+
+        // ============================================================
+        // PAST ORDERS ROUTES
+        // ============================================================
+        if (pathname === '/api/orders' && req.method === 'GET') {
+            const { session } = resolveShopperAndMerchant(req, query, body);
+            const result = await getPastOrders(session, {
+                page: query.page,
+                orderBy: query.orderBy || 'desc'
+            });
+            return sendJson(res, 200, { status: 'success', data: result });
+        }
+
+        if (pathname === '/api/orders/cancel' && req.method === 'POST') {
+            const { session } = resolveShopperAndMerchant(req, query, body);
+            const result = await cancelOrder(session, { order_id: body.order_id });
+            return sendJson(res, 200, { status: 'success', data: result });
+        }
+
+        // ============================================================
+        // CHECKOUT & ORDER PLACEMENT ROUTES
+        // ============================================================
+        if (pathname === '/api/checkout/shopify-draft' && req.method === 'POST') {
+            const { merchant, session } = resolveShopperAndMerchant(req, query, body);
+            const draft = await createShopifyDraftCheckout(merchant, session, {
+                payment_mode: body.payment_mode || 'cod'
+            });
+            return sendJson(res, 200, { status: 'success', data: draft });
+        }
+
+        if (pathname === '/api/checkout/order' && req.method === 'POST') {
+            const { session } = resolveShopperAndMerchant(req, query, body);
+            const placed = await placeSourceOrder(session, {
+                shippingAddress: body.shipping_address || body,
+                paymentMode: body.payment_mode || 'cod',
+                expectedItems: body.expected_items || [],
+                coupon: body.coupon || {}
+            });
+            return sendJson(res, 200, {
+                status: 'success',
+                data: {
+                    message: placed.message,
+                    payment_mode: placed.payment_mode,
+                    order: placed.source_response,
+                    session_token: placed.session_token
+                }
+            });
+        }
+
+        if (pathname === '/api/checkout/prepaid/init' && req.method === 'POST') {
+            throw new HttpError(
+                501,
+                'Prepaid checkout (Razorpay/gateway) will be enabled in Phase 2. COD mode is currently active.'
+            );
+        }
+
         // 404 Fallback
         sendJson(res, 404, {
             status: 'error',
@@ -207,17 +474,23 @@ const server = http.createServer(async (req, res) => {
         });
 
     } catch (err) {
-        console.error('Server error:', err);
-        sendJson(res, 500, {
+        const statusCode = err.statusCode || 500;
+        if (statusCode >= 500 && statusCode !== 501) {
+            console.error('Server error:', err);
+        } else {
+            console.warn(`Client/Bridge notice (${statusCode}):`, err.message);
+        }
+        sendJson(res, statusCode, {
             status: 'error',
-            message: err.message || 'Internal Server Error'
+            message: err.message || 'Internal Server Error',
+            ...(err.details ? { details: err.details } : {})
         });
     }
 });
 
 server.listen(PORT, HOST, () => {
     console.log(`\n======================================================`);
-    console.log(` Multi-Brand Catalog API running at http://${HOST}:${PORT}`);
-    console.log(` Ready for Render deployment & on-demand Shopify storefront!`);
+    console.log(` CartBridge Multi-Brand Gateway running at http://${HOST}:${PORT}`);
+    console.log(` Live Catalog + OTP Login + Cart + Shopify Order Relay`);
     console.log(`======================================================\n`);
 });

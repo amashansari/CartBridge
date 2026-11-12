@@ -1,0 +1,542 @@
+/**
+ * CartBridge Shopify Draft Order & Webhook Relay Bridge
+ *
+ * - Zero Shopify product catalog storage (uses Shopify Draft Orders `invoice_url`).
+ * - Verifies `orders/create` webhooks with timing-safe HMAC-SHA256.
+ * - Relays confirmed COD Shopify orders directly to the shopper's source store account.
+ * - Multi-store SaaS ready via stateless `cb_key_v1_...` + Phase 2 Prepaid-ready hook.
+ */
+
+const crypto = require('crypto');
+const https = require('https');
+const {
+    HttpError,
+    createStoreKey,
+    resolveMerchantConfig,
+    decodeSessionToken,
+    createSessionToken
+} = require('./store_key');
+const { getCategories } = require('./categories');
+const {
+    getCart,
+    getSavedAddress,
+    placeSourceOrder
+} = require('./shopper_service');
+
+const SHOPIFY_API_VERSION = process.env.SHOPIFY_API_VERSION || '2024-01';
+
+// Bounded in-memory deduplication for Shopify webhook retries (zero disk/DB)
+const processedOrders = new Map();
+const MAX_PROCESSED_CACHE = 1000;
+
+function markOrderProcessed(orderId, result) {
+    if (!orderId) return;
+    const key = String(orderId);
+    if (processedOrders.size >= MAX_PROCESSED_CACHE) {
+        const oldestKey = processedOrders.keys().next().value;
+        processedOrders.delete(oldestKey);
+    }
+    processedOrders.set(key, { at: Date.now(), status: result?.status || 'done' });
+}
+
+/**
+ * Executes a Shopify Admin REST API request.
+ */
+function shopifyAdminRequest(shopDomain, accessToken, method, endpoint, body = null) {
+    if (!shopDomain || !accessToken) {
+        throw new HttpError(
+            400,
+            'Shopify credentials missing. Configure store_key in Shopify Theme settings (via /setup) or set SHOPIFY_STORE_DOMAIN and SHOPIFY_ADMIN_TOKEN.'
+        );
+    }
+
+    const cleanEndpoint = endpoint.replace(/^\/+/, '');
+    const apiPath = cleanEndpoint.startsWith('oauth/')
+        ? `/admin/${cleanEndpoint}`
+        : `/admin/api/${SHOPIFY_API_VERSION}/${cleanEndpoint}`;
+
+    return new Promise((resolve, reject) => {
+        const bodyStr = body ? JSON.stringify(body) : null;
+        const headers = {
+            'Accept': 'application/json',
+            'X-Shopify-Access-Token': accessToken
+        };
+        if (bodyStr) {
+            headers['Content-Type'] = 'application/json';
+            headers['Content-Length'] = Buffer.byteLength(bodyStr);
+        }
+
+        const req = https.request({
+            hostname: shopDomain,
+            port: 443,
+            path: apiPath,
+            method,
+            headers
+        }, (res) => {
+            let resBody = '';
+            res.on('data', chunk => resBody += chunk);
+            res.on('end', () => {
+                let parsed;
+                try {
+                    parsed = resBody ? JSON.parse(resBody) : {};
+                } catch {
+                    parsed = { raw: resBody };
+                }
+
+                if (res.statusCode >= 200 && res.statusCode < 300) {
+                    return resolve({ status: res.statusCode, data: parsed });
+                }
+
+                const shopifyErr = typeof parsed.errors === 'string'
+                    ? parsed.errors
+                    : JSON.stringify(parsed.errors || parsed.error || parsed.raw || 'Shopify API error');
+
+                if (res.statusCode === 403 && /scope|permission|merchant approval/i.test(shopifyErr)) {
+                    return reject(new HttpError(
+                        403,
+                        `Shopify permission missing: ${shopifyErr}. Enable 'write_draft_orders' and 'read_orders' scopes on your Shopify app.`
+                    ));
+                }
+
+                reject(new HttpError(res.statusCode || 502, `Shopify API (${res.statusCode}): ${shopifyErr}`));
+            });
+        });
+
+        req.on('error', (err) => reject(new HttpError(502, `Shopify network error: ${err.message}`)));
+        if (bodyStr) req.write(bodyStr);
+        req.end();
+    });
+}
+
+/**
+ * Creates a Shopify Draft Order (`invoice_url`) from the shopper's live source-store cart.
+ * Zero products are created or saved in Shopify's catalog.
+ */
+async function createShopifyDraftCheckout(merchantConfig, session, options = {}) {
+    if (!session || !session.isAuthenticated) {
+        throw new HttpError(401, 'Please log in with Mobile OTP before proceeding to checkout.');
+    }
+
+    const paymentMode = String(options.payment_mode || 'cod').toLowerCase();
+    if (paymentMode !== 'cod') {
+        throw new HttpError(501, 'Prepaid Shopify checkout is scheduled for Phase 2. Please use COD.');
+    }
+
+    const cartResult = await getCart(session);
+    const items = cartResult.cart.items || [];
+    if (items.length === 0) {
+        throw new HttpError(400, 'Your cart is empty. Add an item before checking out.');
+    }
+
+    const outOfStock = items.find(i => !i.is_stock || i.available_qty <= 0);
+    if (outOfStock) {
+        throw new HttpError(400, `"${outOfStock.product_name}" is currently out of stock. Please remove it from cart.`);
+    }
+
+    // Best-effort prefill email/shipping if the shopper has saved details on Shoegasm
+    let savedProfile = null;
+    try {
+        savedProfile = await getSavedAddress(cartResult.session);
+    } catch {
+        savedProfile = null;
+    }
+
+    const latestSessionToken = createSessionToken(cartResult.session);
+
+    const lineItems = items.map(item => {
+        const properties = [];
+        if (item.size_name) {
+            properties.push({ name: 'Size', value: String(item.size_name) });
+        }
+        // Underscore-prefixed properties stay hidden on Shopify Checkout UI while traveling in webhooks
+        properties.push({ name: '_cb_product_id', value: String(item.product_id) });
+        properties.push({ name: '_cb_size_id', value: String(item.size_id || 0) });
+        if (item.product_slug) {
+            properties.push({ name: '_cb_slug', value: String(item.product_slug).slice(0, 240) });
+        }
+
+        return {
+            title: String(item.product_name).slice(0, 250),
+            price: Number(item.price).toFixed(2),
+            quantity: Number(item.qty) || 1,
+            sku: `${item.product_id}-${item.size_id || 0}`,
+            requires_shipping: true,
+            taxable: true,
+            properties
+        };
+    });
+
+    const draftOrderPayload = {
+        draft_order: {
+            line_items: lineItems,
+            note: `CartBridge Live Checkout | Source: ${session.storeUrl}`,
+            tags: 'CartBridge',
+            note_attributes: [
+                { name: '_cb_session', value: latestSessionToken },
+                { name: '_cb_store_url', value: session.storeUrl },
+                { name: '_cb_payment_mode', value: paymentMode }
+            ]
+        }
+    };
+
+    const emailCandidate = savedProfile?.address?.email || session.user?.email || '';
+    if (emailCandidate && emailCandidate.includes('@')) {
+        draftOrderPayload.draft_order.email = emailCandidate;
+    }
+
+    const a = savedProfile?.address;
+    if (a && a.address && a.city && a.pincode) {
+        draftOrderPayload.draft_order.shipping_address = {
+            first_name: a.first_name || session.user?.first_name || '',
+            last_name: a.last_name || session.user?.last_name || '',
+            address1: a.address,
+            address2: a.landmark || '',
+            city: a.city,
+            province: a.state || '',
+            zip: String(a.pincode),
+            country: 'India',
+            phone: savedProfile.mobile_no || session.user?.mobile_no || ''
+        };
+    }
+
+    const res = await shopifyAdminRequest(
+        merchantConfig.shopify_store,
+        merchantConfig.shopify_token,
+        'POST',
+        'draft_orders.json',
+        draftOrderPayload
+    );
+
+    const draftOrder = res.data?.draft_order;
+    if (!draftOrder || !draftOrder.invoice_url) {
+        throw new HttpError(502, 'Shopify created the draft order, but did not return an invoice_url.');
+    }
+
+    return {
+        success: true,
+        draft_order_id: draftOrder.id,
+        name: draftOrder.name,
+        invoice_url: draftOrder.invoice_url,
+        subtotal_price: draftOrder.subtotal_price,
+        total_price: draftOrder.total_price,
+        currency: draftOrder.currency,
+        items_count: cartResult.cart.total_units,
+        session_token: latestSessionToken
+    };
+}
+
+/**
+ * Verifies Shopify X-Shopify-Hmac-Sha256 against one or more candidate secrets.
+ */
+function verifyShopifyWebhookHmac(rawBodyBuffer, hmacHeader, secrets = []) {
+    const validSecrets = secrets.map(s => String(s || '').trim()).filter(Boolean);
+    if (validSecrets.length === 0) {
+        throw new HttpError(500, 'No Shopify webhook secret configured for HMAC verification.');
+    }
+    if (!hmacHeader || typeof hmacHeader !== 'string') {
+        throw new HttpError(401, 'Missing X-Shopify-Hmac-Sha256 header.');
+    }
+
+    let providedBuf;
+    try {
+        providedBuf = Buffer.from(hmacHeader.trim(), 'base64');
+    } catch {
+        throw new HttpError(401, 'Malformed Shopify HMAC header.');
+    }
+
+    for (const secret of validSecrets) {
+        const computedBuf = crypto.createHmac('sha256', secret).update(rawBodyBuffer).digest();
+        if (computedBuf.length === providedBuf.length && crypto.timingSafeEqual(computedBuf, providedBuf)) {
+            return true;
+        }
+    }
+
+    throw new HttpError(401, 'Invalid Shopify webhook HMAC signature.');
+}
+
+function getNoteAttribute(order, name) {
+    const attrs = Array.isArray(order?.note_attributes) ? order.note_attributes : [];
+    const found = attrs.find(a => a && a.name === name);
+    return found ? String(found.value || '') : '';
+}
+
+function getLineProperty(lineItem, name) {
+    const props = Array.isArray(lineItem?.properties) ? lineItem.properties : [];
+    const found = props.find(p => p && p.name === name);
+    return found ? String(found.value || '') : '';
+}
+
+/**
+ * Best-effort note/tag update on Shopify Order (requires optional `write_orders` scope).
+ */
+async function annotateShopifyOrderBestEffort(merchantConfig, shopifyOrderId, noteAppend, extraTag = 'Shoegasm-Placed') {
+    if (!merchantConfig?.shopify_store || !merchantConfig?.shopify_token || !shopifyOrderId) return;
+    try {
+        await shopifyAdminRequest(
+            merchantConfig.shopify_store,
+            merchantConfig.shopify_token,
+            'PUT',
+            `orders/${shopifyOrderId}.json`,
+            {
+                order: {
+                    id: shopifyOrderId,
+                    tags: `CartBridge, ${extraTag}`,
+                    note: noteAppend
+                }
+            }
+        );
+    } catch {
+        // Ignore if app token does not have `write_orders` scope
+    }
+}
+
+/**
+ * Processes an incoming Shopify `orders/create` webhook:
+ * Verifies HMAC -> extracts shopper session & shipping details -> places COD order on source store.
+ */
+async function handleShopifyOrderWebhook(rawBodyBuffer, headers = {}, query = {}) {
+    let merchantConfig = { store_key: '', shopify_store: '', shopify_token: '', webhook_secret: '' };
+    if (query.store_key) {
+        merchantConfig = resolveMerchantConfig({ storeKey: query.store_key });
+    } else {
+        merchantConfig = resolveMerchantConfig({ query });
+    }
+
+    const candidateSecrets = [
+        merchantConfig.webhook_secret,
+        process.env.SHOPIFY_WEBHOOK_SECRET,
+        process.env.SHOPIFY_API_SECRET,
+        process.env.SHOPIFY_CLIENT_SECRET
+    ].filter(Boolean);
+
+    verifyShopifyWebhookHmac(rawBodyBuffer, headers['x-shopify-hmac-sha256'], candidateSecrets);
+
+    let order;
+    try {
+        order = JSON.parse(rawBodyBuffer.toString('utf8'));
+    } catch {
+        throw new HttpError(400, 'Invalid JSON body in Shopify webhook.');
+    }
+
+    const shopifyOrderId = order?.id;
+    if (shopifyOrderId && processedOrders.has(String(shopifyOrderId))) {
+        return {
+            status: 'duplicate_ignored',
+            shopify_order_id: shopifyOrderId,
+            message: 'Webhook already processed in this server instance.'
+        };
+    }
+
+    const sealedSession = getNoteAttribute(order, '_cb_session');
+    if (!sealedSession) {
+        return {
+            status: 'ignored',
+            shopify_order_id: shopifyOrderId,
+            reason: 'Order has no _cb_session note_attribute (not a CartBridge checkout).'
+        };
+    }
+
+    let decodedSession;
+    try {
+        decodedSession = decodeSessionToken(sealedSession);
+    } catch (err) {
+        return {
+            status: 'failed_invalid_session',
+            shopify_order_id: shopifyOrderId,
+            error: err.message
+        };
+    }
+
+    const requestedMode = (getNoteAttribute(order, '_cb_payment_mode') || 'cod').toLowerCase();
+    const financialStatus = String(order.financial_status || '').toLowerCase();
+
+    // Prevent double-charging if customer paid online via Shopify Checkout while COD-only mode is active
+    if (financialStatus === 'paid' && requestedMode === 'cod') {
+        const res = {
+            status: 'deferred_prepaid',
+            shopify_order_id: shopifyOrderId,
+            shopify_order_name: order.name,
+            message: 'Shopify order is already paid online; skipping Shoegasm COD placement to avoid charging cash twice (Prepaid Phase 2 slot).'
+        };
+        markOrderProcessed(shopifyOrderId, res);
+        await annotateShopifyOrderBestEffort(
+            merchantConfig,
+            shopifyOrderId,
+            `${order.note ? order.note + '\n' : ''}[CartBridge] Paid online on Shopify — COD skipped (awaiting Prepaid Phase 2 / manual fulfillment).`,
+            'CartBridge-Prepaid-Pending'
+        );
+        return res;
+    }
+
+    const expectedItems = (Array.isArray(order.line_items) ? order.line_items : []).map(li => ({
+        product_id: Number(getLineProperty(li, '_cb_product_id')) || null,
+        size_id: Number(getLineProperty(li, '_cb_size_id')) || 0,
+        size_name: getLineProperty(li, 'Size') || '',
+        slug: getLineProperty(li, '_cb_slug') || '',
+        qty: Number(li.quantity) || 1
+    })).filter(i => i.product_id || i.slug);
+
+    const sAddr = order.shipping_address || order.billing_address || {};
+    const shippingAddress = {
+        first_name: sAddr.first_name || order.customer?.first_name || '',
+        last_name: sAddr.last_name || order.customer?.last_name || '',
+        name: sAddr.name || '',
+        email: order.email || order.contact_email || order.customer?.email || '',
+        address: sAddr.address1 || '',
+        landmark: sAddr.address2 || '',
+        city: sAddr.city || '',
+        state: sAddr.province || sAddr.province_code || '',
+        pincode: sAddr.zip || '',
+        phone: sAddr.phone || order.phone || order.customer?.phone || ''
+    };
+
+    try {
+        const placed = await placeSourceOrder(decodedSession, {
+            shippingAddress,
+            paymentMode: 'cod',
+            expectedItems
+        });
+
+        const result = {
+            status: 'placed',
+            shopify_order_id: shopifyOrderId,
+            shopify_order_name: order.name,
+            source_store: decodedSession.storeUrl,
+            payment_mode: 'cod',
+            source_message: placed.message,
+            source_response: placed.source_response
+        };
+        markOrderProcessed(shopifyOrderId, result);
+
+        await annotateShopifyOrderBestEffort(
+            merchantConfig,
+            shopifyOrderId,
+            `${order.note ? order.note + '\n' : ''}[CartBridge] Placed COD order on ${decodedSession.storeUrl} for shopper ${decodedSession.user?.mobile_no || ''}.`,
+            'Shoegasm-Placed'
+        );
+
+        return result;
+    } catch (err) {
+        const failResult = {
+            status: 'source_order_failed',
+            shopify_order_id: shopifyOrderId,
+            shopify_order_name: order.name,
+            source_store: decodedSession.storeUrl,
+            error: err.message
+        };
+        // Cache failed Shopify order ID if client/business rejection (400/401) so webhook retries don't spam source
+        if (err.statusCode && err.statusCode < 500) {
+            markOrderProcessed(shopifyOrderId, failResult);
+        }
+        await annotateShopifyOrderBestEffort(
+            merchantConfig,
+            shopifyOrderId,
+            `${order.note ? order.note + '\n' : ''}[CartBridge] Failed to place order on ${decodedSession.storeUrl}: ${err.message}`,
+            'CartBridge-Failed'
+        );
+        return failResult;
+    }
+}
+
+/**
+ * Verifies merchant credentials, checks Shopify scopes, optionally auto-registers the
+ * `orders/create` webhook, and mints a stateless `cb_key_v1_...` token.
+ */
+async function verifyMerchantSetupAndGenerateKey({
+    source_url,
+    shopify_store,
+    shopify_token,
+    webhook_secret = '',
+    callback_base_url = ''
+}) {
+    const cleanStoreKey = createStoreKey({
+        source_url,
+        shopify_store,
+        shopify_token,
+        webhook_secret
+    });
+
+    const config = resolveMerchantConfig({ storeKey: cleanStoreKey });
+
+    // 1. Verify source store
+    const cats = await getCategories(config.source_url);
+    if (!Array.isArray(cats) || cats.length === 0) {
+        throw new HttpError(400, `Could not load catalog categories from ${config.source_url}. Verify this is a supported storefront.`);
+    }
+
+    // 2. Verify Shopify shop + access scopes
+    const shopRes = await shopifyAdminRequest(config.shopify_store, config.shopify_token, 'GET', 'shop.json');
+    const shop = shopRes.data?.shop || {};
+
+    let scopes = [];
+    try {
+        const scopeRes = await shopifyAdminRequest(
+            config.shopify_store,
+            config.shopify_token,
+            'GET',
+            'oauth/access_scopes.json'
+        );
+        scopes = (scopeRes.data?.access_scopes || []).map(s => s.handle);
+    } catch {
+        scopes = [];
+    }
+
+    const hasDraftOrders = scopes.includes('write_draft_orders');
+    const hasReadOrders = scopes.includes('read_orders') || scopes.includes('write_orders');
+
+    // 3. Auto-register `orders/create` webhook if read_orders scope & public callback URL exist
+    let webhookStatus = 'skipped_missing_read_orders_scope';
+    let webhookAddress = '';
+    if (hasReadOrders && callback_base_url && webhook_secret) {
+        webhookAddress = `${callback_base_url.replace(/\/$/, '')}/api/webhooks/shopify/orders-create?store_key=${encodeURIComponent(cleanStoreKey)}`;
+        try {
+            const existing = await shopifyAdminRequest(config.shopify_store, config.shopify_token, 'GET', 'webhooks.json');
+            const alreadyRegistered = (existing.data?.webhooks || []).find(
+                w => w.topic === 'orders/create' && String(w.address || '').startsWith(`${callback_base_url.replace(/\/$/, '')}/api/webhooks/shopify/orders-create`)
+            );
+            if (alreadyRegistered) {
+                webhookStatus = 'already_registered';
+                webhookAddress = alreadyRegistered.address;
+            } else {
+                await shopifyAdminRequest(config.shopify_store, config.shopify_token, 'POST', 'webhooks.json', {
+                    webhook: {
+                        topic: 'orders/create',
+                        address: webhookAddress,
+                        format: 'json'
+                    }
+                });
+                webhookStatus = 'registered';
+            }
+        } catch (err) {
+            webhookStatus = `failed: ${err.message}`;
+        }
+    } else if (hasReadOrders && !webhook_secret) {
+        webhookStatus = 'needs_webhook_secret';
+    }
+
+    return {
+        success: true,
+        store_key: cleanStoreKey,
+        source_store: config.source_url,
+        categories_found: cats.length,
+        shopify_shop_name: shop.name || config.shopify_store,
+        shopify_domain: shop.myshopify_domain || config.shopify_store,
+        shopify_currency: shop.currency || '',
+        granted_scopes: scopes,
+        ready_for_checkout: hasDraftOrders && hasReadOrders,
+        missing_scopes: [
+            ...(!hasDraftOrders ? ['write_draft_orders'] : []),
+            ...(!hasReadOrders ? ['read_orders'] : [])
+        ],
+        webhook_status: webhookStatus,
+        webhook_address: webhookAddress
+    };
+}
+
+module.exports = {
+    shopifyAdminRequest,
+    createShopifyDraftCheckout,
+    verifyShopifyWebhookHmac,
+    handleShopifyOrderWebhook,
+    verifyMerchantSetupAndGenerateKey
+};

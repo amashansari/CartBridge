@@ -1,7 +1,7 @@
 {% comment %}
-  CartBridge On-Demand Live Catalog Section
-  Dynamically loads Banners, Categories, Search, and Paginated Products
-  directly from your CartBridge Render API whenever a customer visits your store.
+  CartBridge On-Demand Live Catalog, Shopper OTP Login, Cart & Order Relay Section
+  Dynamically loads Banners, Categories, Search, Products, Shopper Cart, Past Orders,
+  and creates zero-storage Shopify Draft Order Checkouts directly through your Render API.
 {% endcomment %}
 
 <section id="cb-catalog-{{ section.id }}" class="cb-catalog-wrapper">
@@ -9,9 +9,67 @@
     .cb-catalog-wrapper {
       max-width: 1280px;
       margin: 0 auto;
-      padding: 24px 16px 48px;
+      padding: 20px 16px 48px;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       color: #111827;
+    }
+
+    /* Top Shopper Account & Cart Bar */
+    .cb-topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 16px;
+      padding: 10px 14px;
+      background: #f9fafb;
+      border: 1px solid #e5e7eb;
+      border-radius: 10px;
+    }
+    .cb-brand-label {
+      font-size: 13px;
+      font-weight: 600;
+      color: #374151;
+    }
+    .cb-account-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .cb-btn-sm {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 13px;
+      border-radius: 8px;
+      border: 1px solid #d1d5db;
+      background: #fff;
+      color: #111827;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .cb-btn-sm:hover { background: #f3f4f6; }
+    .cb-btn-sm.primary {
+      background: #111827;
+      color: #fff;
+      border-color: #111827;
+    }
+    .cb-btn-sm.primary:hover { background: #374151; }
+    .cb-cart-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: #dc2626;
+      color: #fff;
+      font-size: 11px;
+      font-weight: 700;
     }
 
     /* Hero Banner Slider */
@@ -256,7 +314,7 @@
       font-size: 15px;
     }
 
-    /* Product Detail Modal */
+    /* Modals */
     .cb-modal-backdrop {
       position: fixed;
       inset: 0;
@@ -280,6 +338,16 @@
       grid-template-columns: 1fr 1fr;
       gap: 24px;
       padding: 24px;
+    }
+    .cb-modal.narrow {
+      max-width: 440px;
+      grid-template-columns: 1fr;
+      gap: 12px;
+    }
+    .cb-modal.orders-box {
+      max-width: 720px;
+      grid-template-columns: 1fr;
+      gap: 14px;
     }
     @media (max-width: 720px) {
       .cb-modal { grid-template-columns: 1fr; padding: 18px; }
@@ -325,7 +393,7 @@
       display: flex;
       flex-wrap: wrap;
       gap: 8px;
-      margin: 12px 0 20px;
+      margin: 10px 0 16px;
     }
     .cb-size-btn {
       padding: 8px 14px;
@@ -346,7 +414,201 @@
       text-decoration: line-through;
       cursor: not-allowed;
     }
+
+    .cb-qty-row {
+      display: inline-flex;
+      align-items: center;
+      border: 1px solid #d1d5db;
+      border-radius: 8px;
+      overflow: hidden;
+      margin-bottom: 14px;
+    }
+    .cb-qty-row button {
+      border: none;
+      background: #f9fafb;
+      width: 34px;
+      height: 34px;
+      font-size: 16px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .cb-qty-row span {
+      min-width: 36px;
+      text-align: center;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .cb-primary-btn {
+      width: 100%;
+      padding: 12px 16px;
+      border: none;
+      border-radius: 10px;
+      background: #111827;
+      color: #fff;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .cb-primary-btn:hover { background: #374151; }
+    .cb-primary-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    /* Auth Inputs */
+    .cb-input-group {
+      display: flex;
+      border: 1px solid #d1d5db;
+      border-radius: 9px;
+      overflow: hidden;
+      margin-bottom: 12px;
+    }
+    .cb-input-prefix {
+      padding: 10px 12px;
+      background: #f3f4f6;
+      font-size: 14px;
+      font-weight: 600;
+      color: #374151;
+      border-right: 1px solid #d1d5db;
+    }
+    .cb-input-group input, .cb-field-input {
+      width: 100%;
+      padding: 10px 12px;
+      border: none;
+      outline: none;
+      font-size: 15px;
+    }
+    .cb-field-input {
+      border: 1px solid #d1d5db;
+      border-radius: 9px;
+      margin-bottom: 12px;
+      letter-spacing: 4px;
+      text-align: center;
+      font-weight: 700;
+      font-size: 18px;
+    }
+
+    /* Slide-over Cart Drawer */
+    .cb-drawer-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0,0,0,0.55);
+      display: none;
+      justify-content: flex-end;
+      z-index: 99999;
+    }
+    .cb-drawer-backdrop.open { display: flex; }
+    .cb-drawer {
+      width: 100%;
+      max-width: 420px;
+      height: 100%;
+      background: #fff;
+      display: flex;
+      flex-direction: column;
+      box-shadow: -8px 0 30px rgba(0,0,0,0.12);
+    }
+    .cb-drawer-header {
+      padding: 16px 20px;
+      border-bottom: 1px solid #e5e7eb;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .cb-drawer-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px 20px;
+    }
+    .cb-drawer-footer {
+      padding: 16px 20px;
+      border-top: 1px solid #e5e7eb;
+      background: #f9fafb;
+    }
+    .cb-cart-item {
+      display: flex;
+      gap: 12px;
+      padding: 12px 0;
+      border-bottom: 1px solid #f3f4f6;
+    }
+    .cb-cart-item img {
+      width: 70px;
+      height: 70px;
+      object-fit: contain;
+      background: #f9fafb;
+      border-radius: 8px;
+      border: 1px solid #e5e7eb;
+    }
+    .cb-cart-meta { flex: 1; min-width: 0; }
+    .cb-cart-title { font-size: 13px; font-weight: 600; color: #111827; margin-bottom: 4px; }
+    .cb-cart-sub { font-size: 12px; color: #6b7280; margin-bottom: 6px; }
+    .cb-cart-controls { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .cb-mini-qty {
+      display: inline-flex;
+      align-items: center;
+      border: 1px solid #d1d5db;
+      border-radius: 6px;
+    }
+    .cb-mini-qty button {
+      border: none;
+      background: #fff;
+      width: 26px;
+      height: 26px;
+      cursor: pointer;
+      font-weight: 700;
+    }
+    .cb-mini-qty span { min-width: 24px; text-align: center; font-size: 13px; }
+    .cb-remove-btn {
+      border: none;
+      background: none;
+      color: #dc2626;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    /* Past Orders Cards */
+    .cb-order-card {
+      display: flex;
+      gap: 14px;
+      padding: 14px;
+      border: 1px solid #e5e7eb;
+      border-radius: 10px;
+      background: #f9fafb;
+      align-items: center;
+    }
+    .cb-order-card img {
+      width: 72px;
+      height: 72px;
+      object-fit: contain;
+      background: #fff;
+      border-radius: 8px;
+      border: 1px solid #e5e7eb;
+    }
+    .cb-order-info { flex: 1; min-width: 0; font-size: 13px; line-height: 1.45; }
+    .cb-order-pill {
+      display: inline-block;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      background: #dbeafe;
+      color: #1e40af;
+    }
+    .cb-order-pill.cancel { background: #fee2e2; color: #991b1b; }
+    .cb-order-pill.delivered { background: #d1fae5; color: #065f46; }
+    .cb-msg-err { color: #dc2626; font-size: 13px; min-height: 18px; margin: 6px 0; }
+    .cb-msg-ok { color: #059669; font-size: 13px; min-height: 18px; margin: 6px 0; }
   </style>
+
+  <!-- Shopper Login / Past Orders / Cart Top Bar -->
+  <div class="cb-topbar">
+    <span class="cb-brand-label" id="cb-user-greeting-{{ section.id }}">Shopper Guest</span>
+    <div class="cb-account-actions">
+      <button type="button" class="cb-btn-sm" id="cb-btn-login-{{ section.id }}">Login with OTP</button>
+      <button type="button" class="cb-btn-sm" id="cb-btn-orders-{{ section.id }}" style="display:none;">My Orders</button>
+      <button type="button" class="cb-btn-sm" id="cb-btn-logout-{{ section.id }}" style="display:none;">Logout</button>
+      <button type="button" class="cb-btn-sm primary" id="cb-btn-cart-{{ section.id }}">
+        Cart <span class="cb-cart-badge" id="cb-cart-count-{{ section.id }}">0</span>
+      </button>
+    </div>
+  </div>
 
   <!-- Hero Banners -->
   {% if section.settings.show_banners %}
@@ -386,12 +648,12 @@
     <button type="button" class="cb-page-btn" id="cb-next-{{ section.id }}">Next</button>
   </div>
 
-  <!-- Quick-View / Product Detail Modal -->
+  <!-- Quick-View / Add-to-Cart Product Modal -->
   <div class="cb-modal-backdrop" id="cb-modal-{{ section.id }}">
     <div class="cb-modal">
       <button type="button" class="cb-modal-close" id="cb-modal-close-{{ section.id }}">&times;</button>
       <div>
-        <img id="cb-modal-img-{{ section.id }}" class="cb-modal-main-img" src="" alt="" />
+        <img id="cb-modal-img-{{ section.id }}" class="cb-modal-main-img" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=" alt="Product preview" />
         <div id="cb-modal-thumbs-{{ section.id }}" class="cb-modal-thumbs"></div>
       </div>
       <div>
@@ -405,7 +667,87 @@
           <strong style="font-size:13px;">Select Size:</strong>
           <div class="cb-size-grid" id="cb-modal-sizes-{{ section.id }}"></div>
         </div>
-        <p id="cb-modal-msg-{{ section.id }}" style="font-size:13px; color:#dc2626; min-height:18px; margin:6px 0;"></p>
+        <div>
+          <strong style="font-size:13px; display:block; margin-bottom:6px;">Quantity:</strong>
+          <div class="cb-qty-row">
+            <button type="button" id="cb-modal-qty-minus-{{ section.id }}">-</button>
+            <span id="cb-modal-qty-val-{{ section.id }}">1</span>
+            <button type="button" id="cb-modal-qty-plus-{{ section.id }}">+</button>
+          </div>
+        </div>
+        <button type="button" class="cb-primary-btn" id="cb-modal-atc-{{ section.id }}">Add to Cart</button>
+        <p id="cb-modal-msg-{{ section.id }}" class="cb-msg-err"></p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mobile OTP Login Modal -->
+  <div class="cb-modal-backdrop" id="cb-auth-modal-{{ section.id }}">
+    <div class="cb-modal narrow">
+      <button type="button" class="cb-modal-close" id="cb-auth-close-{{ section.id }}">&times;</button>
+      <h3 style="margin:0; font-size:19px;">Login / Signup</h3>
+      <p style="margin:0; font-size:13px; color:#6b7280;" id="cb-auth-subtitle-{{ section.id }}">
+        Enter your 10-digit mobile number to view your cart, checkout, and track past orders.
+      </p>
+
+      <div id="cb-auth-step-mobile-{{ section.id }}">
+        <div class="cb-input-group">
+          <span class="cb-input-prefix">+91</span>
+          <input type="tel" maxlength="10" id="cb-auth-mobile-{{ section.id }}" placeholder="Enter 10-digit mobile number" />
+        </div>
+        <button type="button" class="cb-primary-btn" id="cb-auth-send-{{ section.id }}">Send OTP</button>
+      </div>
+
+      <div id="cb-auth-step-otp-{{ section.id }}" style="display:none;">
+        <input type="text" inputmode="numeric" maxlength="4" class="cb-field-input" id="cb-auth-otp-{{ section.id }}" placeholder="Enter 4-digit OTP" />
+        <button type="button" class="cb-primary-btn" id="cb-auth-verify-{{ section.id }}">Verify &amp; Login</button>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-top:10px; font-size:12px;">
+          <button type="button" class="cb-btn-sm" id="cb-auth-change-{{ section.id }}">Change Number</button>
+          <button type="button" class="cb-btn-sm" id="cb-auth-resend-{{ section.id }}">Resend OTP</button>
+        </div>
+      </div>
+
+      <p id="cb-auth-msg-{{ section.id }}" class="cb-msg-err"></p>
+    </div>
+  </div>
+
+  <!-- Past Orders Modal -->
+  <div class="cb-modal-backdrop" id="cb-orders-modal-{{ section.id }}">
+    <div class="cb-modal orders-box">
+      <button type="button" class="cb-modal-close" id="cb-orders-close-{{ section.id }}">&times;</button>
+      <h3 style="margin:0; font-size:20px;">My Past Orders</h3>
+      <p id="cb-orders-msg-{{ section.id }}" class="cb-msg-err" style="margin:0;"></p>
+      <div id="cb-orders-body-{{ section.id }}" style="display:flex; flex-direction:column; gap:10px;"></div>
+      <div id="cb-orders-pager-{{ section.id }}" style="display:none; justify-content:center; gap:10px; margin-top:8px;">
+        <button type="button" class="cb-btn-sm" id="cb-orders-prev-{{ section.id }}">Previous</button>
+        <span id="cb-orders-page-label-{{ section.id }}" style="font-size:13px; align-self:center;"></span>
+        <button type="button" class="cb-btn-sm" id="cb-orders-next-{{ section.id }}">Next</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Slide-Over Cart Drawer -->
+  <div class="cb-drawer-backdrop" id="cb-cart-drawer-{{ section.id }}">
+    <div class="cb-drawer">
+      <div class="cb-drawer-header">
+        <strong style="font-size:16px;">Your Cart</strong>
+        <button type="button" class="cb-btn-sm" id="cb-cart-close-{{ section.id }}">&times;</button>
+      </div>
+      <div class="cb-drawer-body" id="cb-cart-body-{{ section.id }}">
+        <p style="color:#6b7280; font-size:14px;">Loading cart...</p>
+      </div>
+      <div class="cb-drawer-footer">
+        <div style="display:flex; justify-content:space-between; font-size:15px; font-weight:700; margin-bottom:6px;">
+          <span>Subtotal</span>
+          <span id="cb-cart-total-{{ section.id }}"></span>
+        </div>
+        <div style="font-size:12px; color:#4b5563; margin-bottom:10px;">
+          Payment Method: <strong>Cash on Delivery (COD)</strong>
+        </div>
+        <p id="cb-cart-msg-{{ section.id }}" class="cb-msg-err"></p>
+        <button type="button" class="cb-primary-btn" id="cb-cart-checkout-{{ section.id }}" disabled>
+          Proceed to Shopify Checkout (COD)
+        </button>
       </div>
     </div>
   </div>
@@ -415,20 +757,42 @@
 (function() {
   const sid = "{{ section.id }}";
   const API_BASE = "{{ section.settings.api_base_url }}".replace(/\/$/, "");
-  const SOURCE_URL = "{{ section.settings.source_store_url }}";
+  const STORE_KEY = "{{ section.settings.store_key }}".trim();
+  const SOURCE_URL = "{{ section.settings.source_store_url }}".trim();
   const PER_PAGE = {{ section.settings.per_page | default: 20 }};
   const CURRENCY = "{{ section.settings.currency_symbol | default: '₹' }}";
   const SHOW_BANNERS = {{ section.settings.show_banners | json }};
+
+  const STORAGE_KEY_SESS = `cb_sess_${STORE_KEY || SOURCE_URL || 'default'}`;
+  const STORAGE_KEY_USER = `cb_user_${STORE_KEY || SOURCE_URL || 'default'}`;
 
   const state = {
     page: 1,
     category: "",
     query: "",
     sort: "new",
-    hasMore: false
+    hasMore: false,
+    sessionToken: localStorage.getItem(STORAGE_KEY_SESS) || "",
+    user: JSON.parse(localStorage.getItem(STORAGE_KEY_USER) || "null"),
+    activeProduct: null,
+    selectedSizeId: 0,
+    modalQty: 1,
+    cart: { items: [], count: 0, total: 0 },
+    afterLoginAction: null,
+    otpTimer: null,
+    otpCountdown: 0,
+    ordersPage: 1,
+    ordersLastPage: 1
   };
 
   const els = {
+    userGreeting: document.getElementById(`cb-user-greeting-${sid}`),
+    btnLogin: document.getElementById(`cb-btn-login-${sid}`),
+    btnOrders: document.getElementById(`cb-btn-orders-${sid}`),
+    btnLogout: document.getElementById(`cb-btn-logout-${sid}`),
+    btnCart: document.getElementById(`cb-btn-cart-${sid}`),
+    cartCount: document.getElementById(`cb-cart-count-${sid}`),
+
     banners: document.getElementById(`cb-banners-${sid}`),
     cats: document.getElementById(`cb-categories-${sid}`),
     grid: document.getElementById(`cb-grid-${sid}`),
@@ -441,6 +805,7 @@
     searchForm: document.getElementById(`cb-search-form-${sid}`),
     searchInput: document.getElementById(`cb-search-input-${sid}`),
     sort: document.getElementById(`cb-sort-${sid}`),
+
     modal: document.getElementById(`cb-modal-${sid}`),
     modalClose: document.getElementById(`cb-modal-close-${sid}`),
     modalImg: document.getElementById(`cb-modal-img-${sid}`),
@@ -449,16 +814,125 @@
     modalPrice: document.getElementById(`cb-modal-price-${sid}`),
     modalOldPrice: document.getElementById(`cb-modal-old-price-${sid}`),
     modalDiscount: document.getElementById(`cb-modal-discount-${sid}`),
+    modalSizeSection: document.getElementById(`cb-modal-size-section-${sid}`),
     modalSizes: document.getElementById(`cb-modal-sizes-${sid}`),
-    modalMsg: document.getElementById(`cb-modal-msg-${sid}`)
+    modalQtyMinus: document.getElementById(`cb-modal-qty-minus-${sid}`),
+    modalQtyVal: document.getElementById(`cb-modal-qty-val-${sid}`),
+    modalQtyPlus: document.getElementById(`cb-modal-qty-plus-${sid}`),
+    modalAtc: document.getElementById(`cb-modal-atc-${sid}`),
+    modalMsg: document.getElementById(`cb-modal-msg-${sid}`),
+
+    authModal: document.getElementById(`cb-auth-modal-${sid}`),
+    authClose: document.getElementById(`cb-auth-close-${sid}`),
+    authStepMobile: document.getElementById(`cb-auth-step-mobile-${sid}`),
+    authStepOtp: document.getElementById(`cb-auth-step-otp-${sid}`),
+    authMobile: document.getElementById(`cb-auth-mobile-${sid}`),
+    authOtp: document.getElementById(`cb-auth-otp-${sid}`),
+    authSend: document.getElementById(`cb-auth-send-${sid}`),
+    authVerify: document.getElementById(`cb-auth-verify-${sid}`),
+    authChange: document.getElementById(`cb-auth-change-${sid}`),
+    authResend: document.getElementById(`cb-auth-resend-${sid}`),
+    authMsg: document.getElementById(`cb-auth-msg-${sid}`),
+
+    ordersModal: document.getElementById(`cb-orders-modal-${sid}`),
+    ordersClose: document.getElementById(`cb-orders-close-${sid}`),
+    ordersMsg: document.getElementById(`cb-orders-msg-${sid}`),
+    ordersBody: document.getElementById(`cb-orders-body-${sid}`),
+    ordersPager: document.getElementById(`cb-orders-pager-${sid}`),
+    ordersPrev: document.getElementById(`cb-orders-prev-${sid}`),
+    ordersNext: document.getElementById(`cb-orders-next-${sid}`),
+    ordersPageLabel: document.getElementById(`cb-orders-page-label-${sid}`),
+
+    cartDrawer: document.getElementById(`cb-cart-drawer-${sid}`),
+    cartClose: document.getElementById(`cb-cart-close-${sid}`),
+    cartBody: document.getElementById(`cb-cart-body-${sid}`),
+    cartTotal: document.getElementById(`cb-cart-total-${sid}`),
+    cartMsg: document.getElementById(`cb-cart-msg-${sid}`),
+    cartCheckout: document.getElementById(`cb-cart-checkout-${sid}`)
   };
 
-  async function apiGet(path) {
+  function esc(val) {
+    return String(val || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function saveAuthSession(token, userObj) {
+    if (token !== undefined) {
+      state.sessionToken = token || "";
+      if (token) localStorage.setItem(STORAGE_KEY_SESS, token);
+      else localStorage.removeItem(STORAGE_KEY_SESS);
+    }
+    if (userObj !== undefined) {
+      state.user = userObj || null;
+      if (userObj) localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(userObj));
+      else localStorage.removeItem(STORAGE_KEY_USER);
+    }
+    renderTopBar();
+  }
+
+  function renderTopBar() {
+    if (state.user && state.sessionToken) {
+      const display = state.user.first_name
+        ? `${state.user.first_name} (${state.user.mobile_no || ""})`
+        : (state.user.mobile_no || "Logged-in Shopper");
+      els.userGreeting.textContent = `Hi, ${display}`;
+      els.btnLogin.style.display = "none";
+      els.btnOrders.style.display = "inline-flex";
+      els.btnLogout.style.display = "inline-flex";
+    } else {
+      els.userGreeting.textContent = "Guest Shopper";
+      els.btnLogin.style.display = "inline-flex";
+      els.btnOrders.style.display = "none";
+      els.btnLogout.style.display = "none";
+    }
+    els.cartCount.textContent = String(state.cart.total_units ?? state.cart.count ?? 0);
+  }
+
+  function buildUrl(path) {
     const sep = path.includes("?") ? "&" : "?";
-    const res = await fetch(`${API_BASE}${path}${sep}url=${encodeURIComponent(SOURCE_URL)}`);
+    const params = [];
+    if (STORE_KEY) params.push(`store_key=${encodeURIComponent(STORE_KEY)}`);
+    else if (SOURCE_URL) params.push(`url=${encodeURIComponent(SOURCE_URL)}`);
+    return `${API_BASE}${path}${params.length ? sep + params.join("&") : ""}`;
+  }
+
+  async function apiRequest(path, method = "GET", bodyObj = null) {
+    const headers = { "Accept": "application/json" };
+    if (state.sessionToken) headers["X-CB-Session"] = state.sessionToken;
+    if (STORE_KEY) headers["X-CB-Store-Key"] = STORE_KEY;
+
+    const opts = { method, headers };
+    if (method === "POST") {
+      headers["Content-Type"] = "application/json";
+      opts.body = JSON.stringify({
+        ...(bodyObj || {}),
+        ...(STORE_KEY ? { store_key: STORE_KEY } : { url: SOURCE_URL })
+      });
+    }
+
+    const res = await fetch(buildUrl(path), opts);
     const json = await res.json();
-    if (json.status !== "success") throw new Error(json.message || "API Error");
+    if (json?.data?.session_token) {
+      saveAuthSession(json.data.session_token);
+    }
+    if (!res.ok || json.status !== "success") {
+      const err = new Error(json.message || "Request failed");
+      err.status = res.status;
+      throw err;
+    }
     return json;
+  }
+
+  function apiGet(path) {
+    return apiRequest(path, "GET");
+  }
+
+  function apiPost(path, body) {
+    return apiRequest(path, "POST", body);
   }
 
   async function loadBanners() {
@@ -468,7 +942,7 @@
       const list = res.data || [];
       els.banners.innerHTML = list
         .filter(b => b.image_url)
-        .map(b => `<div class="cb-banner-item"><img src="${b.image_url}" alt="Banner" loading="lazy" /></div>`)
+        .map(b => `<div class="cb-banner-item"><img src="${esc(b.image_url)}" alt="Banner" loading="lazy" /></div>`)
         .join("");
     } catch (e) {
       console.warn("Banners load skipped:", e.message);
@@ -484,7 +958,7 @@
         btn.type = "button";
         btn.className = "cb-cat-pill";
         btn.dataset.cat = c.id;
-        btn.innerHTML = `${c.image_url ? `<img src="${c.image_url}" alt="" />` : ""}<span>${c.name}</span>`;
+        btn.innerHTML = `${c.image_url ? `<img src="${esc(c.image_url)}" alt="" />` : ""}<span>${esc(c.name)}</span>`;
         btn.addEventListener("click", () => {
           state.category = String(c.id);
           state.query = "";
@@ -547,19 +1021,19 @@
 
       els.status.style.display = "none";
       els.grid.innerHTML = products.map(p => `
-        <div class="cb-card" data-slug="${p.slug}">
+        <div class="cb-card" data-slug="${esc(p.slug)}">
           <div class="cb-card-img-wrap">
             ${p.discount_percent > 0 ? `<span class="cb-discount-tag">${p.discount_percent}% OFF</span>` : ""}
-            <img src="${p.image_url || ''}" alt="${p.name.replace(/"/g, '&quot;')}" loading="lazy" />
+            <img src="${esc(p.image_url || '')}" alt="${esc(p.name)}" loading="lazy" />
           </div>
           <div class="cb-card-body">
             <div>
-              <div class="cb-card-title">${p.name}</div>
-              ${p.sizes && p.sizes.length ? `<div class="cb-card-sizes">Sizes: ${p.sizes.slice(0, 5).join(", ")}${p.sizes.length > 5 ? "..." : ""}</div>` : ""}
+              <div class="cb-card-title">${esc(p.name)}</div>
+              ${p.sizes && p.sizes.length ? `<div class="cb-card-sizes">Sizes: ${esc(p.sizes.slice(0, 5).join(", "))}${p.sizes.length > 5 ? "..." : ""}</div>` : ""}
             </div>
             <div class="cb-card-price-row">
-              <span class="cb-price">${CURRENCY}${p.price}</span>
-              ${p.compare_at_price > p.price ? `<span class="cb-old-price">${CURRENCY}${p.compare_at_price}</span>` : ""}
+              <span class="cb-price">${esc(CURRENCY)}${p.price}</span>
+              ${p.compare_at_price > p.price ? `<span class="cb-old-price">${esc(CURRENCY)}${p.compare_at_price}</span>` : ""}
             </div>
           </div>
         </div>
@@ -580,6 +1054,11 @@
   }
 
   async function openProductModal(slug) {
+    state.activeProduct = null;
+    state.selectedSizeId = 0;
+    state.modalQty = 1;
+    els.modalQtyVal.textContent = "1";
+    els.modalMsg.className = "cb-msg-err";
     els.modalMsg.textContent = "";
     els.modalTitle.textContent = "Loading product details...";
     els.modalPrice.textContent = "";
@@ -587,12 +1066,14 @@
     els.modalDiscount.textContent = "";
     els.modalSizes.innerHTML = "";
     els.modalThumbs.innerHTML = "";
-    els.modalImg.src = "";
+    els.modalImg.src = "data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=";
+    els.modalAtc.disabled = true;
     els.modal.classList.add("open");
 
     try {
       const res = await apiGet(`/api/product/${encodeURIComponent(slug)}`);
       const p = res.data;
+      state.activeProduct = p;
 
       els.modalTitle.textContent = p.title;
       els.modalPrice.textContent = `${CURRENCY}${p.price}`;
@@ -600,9 +1081,9 @@
       els.modalDiscount.textContent = p.discount_percent > 0 ? `${p.discount_percent}% OFF` : "";
 
       const images = p.gallery_images && p.gallery_images.length ? p.gallery_images : [p.featured_image].filter(Boolean);
-      els.modalImg.src = images[0] || "";
+      if (images[0]) els.modalImg.src = images[0];
       els.modalThumbs.innerHTML = images.map((src, idx) =>
-        `<img src="${src}" class="${idx === 0 ? 'active' : ''}" />`
+        `<img src="${esc(src)}" class="${idx === 0 ? 'active' : ''}" alt="Thumbnail ${idx + 1}" />`
       ).join("");
 
       els.modalThumbs.querySelectorAll("img").forEach(img => {
@@ -614,38 +1095,438 @@
       });
 
       const variants = p.variants || [];
-      const tracksPerSize = variants.some(v => Number(v.inventory_quantity) > 0);
+      const hasRealSizes = Array.isArray(p.options) && p.options.length > 0;
+      const tracksPerSize = hasRealSizes && variants.some(v => Number(v.inventory_quantity) > 0);
       let hasAvailable = false;
 
       els.modalSizes.innerHTML = "";
-      variants.forEach(v => {
-        const isAvailable = tracksPerSize ? Number(v.inventory_quantity) > 0 : v.available;
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "cb-size-btn";
-        btn.textContent = v.option1;
-        btn.disabled = !isAvailable;
-        if (isAvailable && !hasAvailable) {
-          hasAvailable = true;
-          btn.classList.add("selected");
-        }
-        btn.addEventListener("click", () => {
-          els.modalSizes.querySelectorAll(".cb-size-btn").forEach(b => b.classList.remove("selected"));
-          btn.classList.add("selected");
-          if (v.price) els.modalPrice.textContent = `${CURRENCY}${v.price}`;
+      if (hasRealSizes) {
+        if (els.modalSizeSection) els.modalSizeSection.style.display = "block";
+        variants.forEach(v => {
+          const isAvailable = tracksPerSize ? Number(v.inventory_quantity) > 0 : Boolean(v.available);
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "cb-size-btn";
+          btn.textContent = v.option1;
+          btn.disabled = !isAvailable;
+          if (isAvailable && !hasAvailable) {
+            hasAvailable = true;
+            state.selectedSizeId = Number(v.id) || 0;
+            btn.classList.add("selected");
+          }
+          btn.addEventListener("click", () => {
+            els.modalSizes.querySelectorAll(".cb-size-btn").forEach(b => b.classList.remove("selected"));
+            btn.classList.add("selected");
+            state.selectedSizeId = Number(v.id) || 0;
+            if (v.price) els.modalPrice.textContent = `${CURRENCY}${v.price}`;
+          });
+          els.modalSizes.appendChild(btn);
         });
-        els.modalSizes.appendChild(btn);
-      });
+      } else {
+        if (els.modalSizeSection) els.modalSizeSection.style.display = "none";
+        state.selectedSizeId = 0;
+        hasAvailable = Boolean(p.in_stock || variants.some(v => v.available));
+      }
 
       if (!hasAvailable) {
         els.modalMsg.textContent = "Currently out of stock.";
+        els.modalAtc.disabled = true;
+      } else {
+        els.modalAtc.disabled = false;
       }
     } catch (e) {
       els.modalMsg.textContent = "Failed to load product details.";
     }
   }
 
+  async function refreshCart(openDrawer = false) {
+    if (openDrawer) {
+      els.cartDrawer.classList.add("open");
+      els.cartMsg.textContent = "";
+    }
+    try {
+      const res = await apiGet("/api/cart");
+      state.cart = res.data;
+      renderCartDrawer();
+      renderTopBar();
+    } catch (e) {
+      if (e.status === 401 && state.sessionToken) {
+        saveAuthSession("", null);
+        try {
+          const guestRes = await apiGet("/api/cart");
+          state.cart = guestRes.data;
+          renderCartDrawer();
+          renderTopBar();
+          return;
+        } catch (guestErr) {
+          if (openDrawer) {
+            els.cartBody.innerHTML = `<p style="color:#dc2626; font-size:13px;">${esc(guestErr.message)}</p>`;
+          }
+          return;
+        }
+      }
+      if (openDrawer) {
+        els.cartBody.innerHTML = `<p style="color:#dc2626; font-size:13px;">${esc(e.message)}</p>`;
+      }
+    }
+  }
+
+  function renderCartDrawer() {
+    const items = state.cart.items || [];
+    els.cartTotal.textContent = `${CURRENCY}${state.cart.total || 0}`;
+    els.cartCheckout.disabled = items.length === 0 || items.some(i => !i.is_stock);
+
+    if (items.length === 0) {
+      els.cartBody.innerHTML = `<p style="text-align:center; color:#6b7280; padding:32px 12px;">Your cart is empty.</p>`;
+      return;
+    }
+
+    els.cartBody.innerHTML = items.map(item => `
+      <div class="cb-cart-item" data-cart-id="${item.cart_id}">
+        <img src="${esc(item.image_url || '')}" alt="${esc(item.product_name)}" />
+        <div class="cb-cart-meta">
+          <div class="cb-cart-title">${esc(item.product_name)}</div>
+          <div class="cb-cart-sub">
+            ${item.size_name ? `Size: ${esc(item.size_name)} &bull; ` : ""}${esc(CURRENCY)}${item.price}
+            ${!item.is_stock ? ` &bull; <strong style="color:#dc2626;">Out of stock</strong>` : ""}
+          </div>
+          <div class="cb-cart-controls">
+            <div class="cb-mini-qty">
+              <button type="button" class="cb-cart-dec" data-id="${item.cart_id}" data-qty="${item.qty}">-</button>
+              <span>${item.qty}</span>
+              <button type="button" class="cb-cart-inc" data-id="${item.cart_id}" data-qty="${item.qty}">+</button>
+            </div>
+            <button type="button" class="cb-remove-btn" data-id="${item.cart_id}">Remove</button>
+          </div>
+        </div>
+      </div>
+    `).join("");
+
+    els.cartBody.querySelectorAll(".cb-cart-dec").forEach(b => {
+      b.addEventListener("click", async () => {
+        const nextQty = Number(b.dataset.qty) - 1;
+        if (nextQty <= 0) await removeFromCart(b.dataset.id);
+        else await updateQty(b.dataset.id, nextQty);
+      });
+    });
+    els.cartBody.querySelectorAll(".cb-cart-inc").forEach(b => {
+      b.addEventListener("click", () => updateQty(b.dataset.id, Number(b.dataset.qty) + 1));
+    });
+    els.cartBody.querySelectorAll(".cb-remove-btn").forEach(b => {
+      b.addEventListener("click", () => removeFromCart(b.dataset.id));
+    });
+  }
+
+  async function updateQty(cartId, qty) {
+    els.cartMsg.textContent = "";
+    try {
+      const res = await apiPost("/api/cart/update", { cart_id: cartId, qty });
+      state.cart = res.data;
+      renderCartDrawer();
+      renderTopBar();
+    } catch (e) {
+      els.cartMsg.textContent = e.message;
+    }
+  }
+
+  async function removeFromCart(cartId) {
+    els.cartMsg.textContent = "";
+    try {
+      const res = await apiPost("/api/cart/remove", { cart_id: cartId });
+      state.cart = res.data;
+      renderCartDrawer();
+      renderTopBar();
+    } catch (e) {
+      els.cartMsg.textContent = e.message;
+    }
+  }
+
+  async function handleAddToCart() {
+    if (!state.activeProduct) return;
+    els.modalMsg.className = "cb-msg-err";
+    els.modalMsg.textContent = "";
+    els.modalAtc.disabled = true;
+    els.modalAtc.textContent = "Adding...";
+
+    try {
+      const res = await apiPost("/api/cart/add", {
+        product_id: state.activeProduct.id,
+        slug: state.activeProduct.slug,
+        size_id: state.selectedSizeId || 0,
+        qty: state.modalQty
+      });
+      state.cart = res.data;
+      renderCartDrawer();
+      renderTopBar();
+      els.modal.classList.remove("open");
+      els.cartDrawer.classList.add("open");
+    } catch (e) {
+      els.modalMsg.textContent = e.message || "Could not add item to cart.";
+    } finally {
+      els.modalAtc.disabled = false;
+      els.modalAtc.textContent = "Add to Cart";
+    }
+  }
+
+  function openAuthModal(afterAction = null) {
+    state.afterLoginAction = afterAction;
+    els.authMsg.className = "cb-msg-err";
+    els.authMsg.textContent = "";
+    els.authStepMobile.style.display = "block";
+    els.authStepOtp.style.display = "none";
+    els.authOtp.value = "";
+    els.authModal.classList.add("open");
+  }
+
+  function startOtpTimer() {
+    clearInterval(state.otpTimer);
+    state.otpCountdown = 60;
+    els.authResend.disabled = true;
+    els.authResend.textContent = `Resend (60s)`;
+    state.otpTimer = setInterval(() => {
+      state.otpCountdown--;
+      if (state.otpCountdown <= 0) {
+        clearInterval(state.otpTimer);
+        els.authResend.disabled = false;
+        els.authResend.textContent = "Resend OTP";
+      } else {
+        els.authResend.textContent = `Resend (${state.otpCountdown}s)`;
+      }
+    }, 1000);
+  }
+
+  async function sendOtpRequest(resend = 0) {
+    const mobile = els.authMobile.value.replace(/\D/g, "");
+    if (mobile.length !== 10) {
+      els.authMsg.className = "cb-msg-err";
+      els.authMsg.textContent = "Please enter a valid 10-digit mobile number.";
+      return;
+    }
+    els.authMsg.textContent = "";
+    els.authSend.disabled = true;
+    els.authSend.textContent = "Sending...";
+    try {
+      const res = await apiPost("/api/auth/send-otp", { mobile_no: mobile, resend });
+      els.authStepMobile.style.display = "none";
+      els.authStepOtp.style.display = "block";
+      els.authMsg.className = "cb-msg-ok";
+      els.authMsg.textContent = res.data.message || "OTP sent!";
+      startOtpTimer();
+    } catch (e) {
+      els.authMsg.className = "cb-msg-err";
+      els.authMsg.textContent = e.message;
+    } finally {
+      els.authSend.disabled = false;
+      els.authSend.textContent = "Send OTP";
+    }
+  }
+
+  async function verifyOtpRequest() {
+    const mobile = els.authMobile.value.replace(/\D/g, "");
+    const otp = els.authOtp.value.trim();
+    if (!/^\d{4}$/.test(otp)) {
+      els.authMsg.className = "cb-msg-err";
+      els.authMsg.textContent = "Enter the 4-digit OTP.";
+      return;
+    }
+    els.authVerify.disabled = true;
+    els.authVerify.textContent = "Verifying...";
+    try {
+      const res = await apiPost("/api/auth/verify-otp", { mobile_no: mobile, otp });
+      saveAuthSession(res.data.session_token, res.data.user);
+      els.authModal.classList.remove("open");
+      await refreshCart(false);
+
+      const pending = state.afterLoginAction;
+      state.afterLoginAction = null;
+      if (typeof pending === "function") await pending();
+    } catch (e) {
+      els.authMsg.className = "cb-msg-err";
+      els.authMsg.textContent = e.message;
+    } finally {
+      els.authVerify.disabled = false;
+      els.authVerify.textContent = "Verify & Login";
+    }
+  }
+
+  async function proceedToShopifyCheckout() {
+    if (!state.user || !state.sessionToken) {
+      openAuthModal(() => proceedToShopifyCheckout());
+      return;
+    }
+    els.cartMsg.textContent = "";
+    els.cartCheckout.disabled = true;
+    els.cartCheckout.textContent = "Preparing Shopify Checkout...";
+    try {
+      const res = await apiPost("/api/checkout/shopify-draft", { payment_mode: "cod" });
+      if (res.data?.invoice_url) {
+        window.location.href = res.data.invoice_url;
+      } else {
+        throw new Error("Shopify checkout URL unavailable.");
+      }
+    } catch (e) {
+      if (e.status === 401) {
+        saveAuthSession("", null);
+        openAuthModal(() => proceedToShopifyCheckout());
+      } else {
+        els.cartMsg.textContent = e.message || "Failed to start checkout.";
+      }
+    } finally {
+      els.cartCheckout.disabled = false;
+      els.cartCheckout.textContent = "Proceed to Shopify Checkout (COD)";
+    }
+  }
+
+  async function openPastOrders(page = 1) {
+    if (!state.user || !state.sessionToken) {
+      openAuthModal(() => openPastOrders(1));
+      return;
+    }
+    state.ordersPage = page;
+    els.ordersModal.classList.add("open");
+    els.ordersMsg.className = "cb-msg-err";
+    els.ordersMsg.textContent = "";
+    els.ordersBody.innerHTML = `<p style="color:#6b7280;">Loading your past orders...</p>`;
+    els.ordersPager.style.display = "none";
+
+    try {
+      const res = await apiGet(`/api/orders?page=${page}`);
+      const orders = res.data.orders || [];
+      const pg = res.data.pagination || {};
+      state.ordersLastPage = pg.last_page || 1;
+
+      if (orders.length === 0) {
+        els.ordersBody.innerHTML = `<p style="text-align:center; color:#6b7280; padding:24px 0;">You have not placed any orders yet.</p>`;
+        return;
+      }
+
+      els.ordersBody.innerHTML = orders.map(o => {
+        const pillClass = o.status_text.toLowerCase().includes("cancel")
+          ? "cancel"
+          : (o.status_text.toLowerCase().includes("deliver") ? "delivered" : "");
+        return `
+          <div class="cb-order-card">
+            ${o.image_url ? `<img src="${esc(o.image_url)}" alt="${esc(o.product_name)}" />` : ""}
+            <div class="cb-order-info">
+              <div style="font-weight:700;">${esc(o.product_name)}</div>
+              <div>Order ID: <strong>${esc(o.order_id)}</strong> &bull; Date: ${esc(o.order_date)}</div>
+              <div>${o.size ? `Size: ${esc(o.size)} &bull; ` : ""}Qty: ${o.qty} &bull; Payment: ${esc(o.payment_status_text || 'COD')}</div>
+              <div style="margin-top:4px; display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                <span><strong>${esc(CURRENCY)}${o.order_price}</strong> <span class="cb-order-pill ${pillClass}">${esc(o.status_text)}</span></span>
+                ${o.can_cancel ? `<button type="button" class="cb-btn-sm cb-cancel-order" data-order-id="${esc(o.order_id)}">Cancel Order</button>` : ""}
+              </div>
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      els.ordersBody.querySelectorAll(".cb-cancel-order").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          if (btn.dataset.armed !== "1") {
+            btn.dataset.armed = "1";
+            btn.textContent = "Confirm Cancel?";
+            btn.style.borderColor = "#dc2626";
+            btn.style.color = "#dc2626";
+            return;
+          }
+          els.ordersMsg.textContent = "";
+          btn.disabled = true;
+          btn.textContent = "Cancelling...";
+          try {
+            await apiPost("/api/orders/cancel", { order_id: btn.dataset.orderId });
+            openPastOrders(state.ordersPage);
+          } catch (err) {
+            els.ordersMsg.className = "cb-msg-err";
+            els.ordersMsg.textContent = err.message || "Unable to cancel order.";
+            btn.dataset.armed = "";
+            btn.disabled = false;
+            btn.textContent = "Cancel Order";
+            btn.style.borderColor = "";
+            btn.style.color = "";
+          }
+        });
+      });
+
+      if (state.ordersLastPage > 1) {
+        els.ordersPager.style.display = "flex";
+        els.ordersPageLabel.textContent = `Page ${pg.current_page} of ${state.ordersLastPage}`;
+        els.ordersPrev.disabled = !pg.has_prev;
+        els.ordersNext.disabled = !pg.has_next;
+      }
+    } catch (e) {
+      if (e.status === 401) {
+        saveAuthSession("", null);
+        els.ordersModal.classList.remove("open");
+        openAuthModal(() => openPastOrders(1));
+      } else {
+        els.ordersBody.innerHTML = `<p style="color:#dc2626;">${esc(e.message)}</p>`;
+      }
+    }
+  }
+
   // Event Listeners
+  els.btnLogin.addEventListener("click", () => openAuthModal(null));
+  els.btnLogout.addEventListener("click", () => {
+    saveAuthSession("", null);
+    state.cart = { items: [], count: 0, total: 0 };
+    renderCartDrawer();
+    renderTopBar();
+    refreshCart(false);
+  });
+  els.btnOrders.addEventListener("click", () => openPastOrders(1));
+  els.btnCart.addEventListener("click", () => refreshCart(true));
+  els.cartClose.addEventListener("click", () => els.cartDrawer.classList.remove("open"));
+  els.cartDrawer.addEventListener("click", (e) => {
+    if (e.target === els.cartDrawer) els.cartDrawer.classList.remove("open");
+  });
+  els.cartCheckout.addEventListener("click", proceedToShopifyCheckout);
+
+  els.authClose.addEventListener("click", () => els.authModal.classList.remove("open"));
+  els.authModal.addEventListener("click", (e) => {
+    if (e.target === els.authModal) els.authModal.classList.remove("open");
+  });
+  els.authSend.addEventListener("click", () => sendOtpRequest(0));
+  els.authMobile.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      sendOtpRequest(0);
+    }
+  });
+  els.authResend.addEventListener("click", () => sendOtpRequest(1));
+  els.authChange.addEventListener("click", () => {
+    els.authStepOtp.style.display = "none";
+    els.authStepMobile.style.display = "block";
+    els.authMsg.textContent = "";
+  });
+  els.authVerify.addEventListener("click", verifyOtpRequest);
+  els.authOtp.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      verifyOtpRequest();
+    }
+  });
+
+  els.ordersClose.addEventListener("click", () => els.ordersModal.classList.remove("open"));
+  els.ordersModal.addEventListener("click", (e) => {
+    if (e.target === els.ordersModal) els.ordersModal.classList.remove("open");
+  });
+  els.ordersPrev.addEventListener("click", () => state.ordersPage > 1 && openPastOrders(state.ordersPage - 1));
+  els.ordersNext.addEventListener("click", () => state.ordersPage < state.ordersLastPage && openPastOrders(state.ordersPage + 1));
+
+  els.modalQtyMinus.addEventListener("click", () => {
+    if (state.modalQty > 1) {
+      state.modalQty--;
+      els.modalQtyVal.textContent = String(state.modalQty);
+    }
+  });
+  els.modalQtyPlus.addEventListener("click", () => {
+    if (state.modalQty < 10) {
+      state.modalQty++;
+      els.modalQtyVal.textContent = String(state.modalQty);
+    }
+  });
+  els.modalAtc.addEventListener("click", handleAddToCart);
+
   els.searchForm.addEventListener("submit", (e) => {
     e.preventDefault();
     state.query = els.searchInput.value.trim();
@@ -682,10 +1563,12 @@
     if (e.target === els.modal) els.modal.classList.remove("open");
   });
 
-  // Initial Load when customer visits the store
+  // Initial Load
+  renderTopBar();
   loadBanners();
   loadCategories();
   loadProducts();
+  refreshCart(false);
 })();
 </script>
 
@@ -698,6 +1581,12 @@
       "id": "api_base_url",
       "label": "CartBridge Render API URL",
       "default": "https://cartbridge-0b0a.onrender.com"
+    },
+    {
+      "type": "text",
+      "id": "store_key",
+      "label": "CartBridge Store Key (Optional - Multi-Store Checkout)",
+      "info": "Generate safely at your Render /setup URL so Checkout & Orders never expose your Shopify token."
     },
     {
       "type": "text",

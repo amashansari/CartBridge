@@ -149,13 +149,49 @@ async function decrypt(data, keyString) {
 }
 
 /**
+ * Parses HTTP Set-Cookie header array into a clean key-value map.
+ * @param {string|string[]|undefined} setCookieHeader
+ * @returns {Record<string, string>}
+ */
+function parseSetCookieHeaders(setCookieHeader) {
+    const out = {};
+    if (!setCookieHeader) return out;
+    const list = Array.isArray(setCookieHeader) ? setCookieHeader : [setCookieHeader];
+    for (const rawCookie of list) {
+        if (typeof rawCookie !== 'string') continue;
+        const firstPart = rawCookie.split(';')[0];
+        const eqIdx = firstPart.indexOf('=');
+        if (eqIdx > 0) {
+            const name = firstPart.slice(0, eqIdx).trim();
+            const val = firstPart.slice(eqIdx + 1).trim();
+            if (name) out[name] = val;
+        }
+    }
+    return out;
+}
+
+/**
+ * Serializes a cookie map into an HTTP Cookie request header.
+ * @param {Record<string, string>} cookies
+ * @returns {string}
+ */
+function buildCookieHeader(cookies) {
+    if (!cookies || typeof cookies !== 'object') return '';
+    return Object.entries(cookies)
+        .filter(([k, v]) => k && v !== undefined && v !== null && v !== '')
+        .map(([k, v]) => `${k}=${v}`)
+        .join('; ');
+}
+
+/**
  * Sends an encrypted POST request to any brand store.
  * @param {string} storeUrl - Target store URL (e.g. 'https://shoegasm.in')
  * @param {string} endpoint - API route (e.g. 'all-category', 'category-products')
  * @param {object} payload - Plain JSON body
  * @param {boolean} isMultipart - Whether to encode as multipart/form-data
+ * @param {object} [options] - Optional { cookies, bearerToken, returnMeta }
  */
-async function dynamicApiRequest(storeUrl, endpoint, payload = {}, isMultipart = true) {
+async function dynamicApiRequest(storeUrl, endpoint, payload = {}, isMultipart = true, options = {}) {
     const storeConfig = await getStoreConfig(storeUrl);
     const encrypted = await encrypt(payload, storeConfig.keyString);
 
@@ -165,6 +201,14 @@ async function dynamicApiRequest(storeUrl, endpoint, payload = {}, isMultipart =
             'X-Tenant-Host': storeConfig.hostname,
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
         };
+
+        const cookieStr = buildCookieHeader(options.cookies);
+        if (cookieStr) {
+            headers['Cookie'] = cookieStr;
+        }
+        if (options.bearerToken) {
+            headers['Authorization'] = `Bearer ${options.bearerToken}`;
+        }
 
         let bodyBuffer;
 
@@ -195,13 +239,20 @@ async function dynamicApiRequest(storeUrl, endpoint, payload = {}, isMultipart =
             headers
         }, (res) => {
             let resBody = '';
+            const setCookies = parseSetCookieHeaders(res.headers['set-cookie']);
             res.on('data', chunk => resBody += chunk);
             res.on('end', async () => {
                 try {
                     const parsed = JSON.parse(resBody);
                     const decrypted = await decrypt(parsed, storeConfig.keyString);
+                    if (options.returnMeta) {
+                        return resolve({ status: res.statusCode, data: decrypted, setCookies, headers: res.headers });
+                    }
                     resolve({ status: res.statusCode, data: decrypted });
                 } catch (err) {
+                    if (options.returnMeta) {
+                        return resolve({ status: res.statusCode, raw: resBody, error: err.message, setCookies, headers: res.headers });
+                    }
                     resolve({ status: res.statusCode, raw: resBody, error: err.message });
                 }
             });
@@ -216,5 +267,9 @@ async function dynamicApiRequest(storeUrl, endpoint, payload = {}, isMultipart =
 module.exports = {
     dynamicApiRequest,
     getStoreConfig,
+    encrypt,
+    decrypt,
+    parseSetCookieHeaders,
+    buildCookieHeader,
     CDN
 };
