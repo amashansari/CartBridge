@@ -6,6 +6,7 @@
  * against ANY Cartpe/Shoegasm target store URL without storing data locally.
  */
 
+const https = require('https');
 const { dynamicApiRequest } = require('./client');
 const { getProductDetail } = require('./product');
 const {
@@ -440,23 +441,65 @@ async function getSavedAddress(session) {
 }
 
 /**
- * Resolves city/state from 6-digit Indian pincode via source store.
+ * Public India Post pincode fallback when source store get-geo-location requires login or is unavailable.
  */
-async function lookupPincode(storeUrl, pincode) {
+function fetchPublicPostalPincode(cleanPin) {
+    return new Promise((resolve) => {
+        const req = https.get(
+            `https://api.postalpincode.in/pincode/${cleanPin}`,
+            { timeout: 3500 },
+            (res) => {
+                let raw = '';
+                res.on('data', chunk => { raw += chunk; });
+                res.on('end', () => {
+                    try {
+                        const parsed = JSON.parse(raw);
+                        const first = Array.isArray(parsed) ? parsed[0] : null;
+                        const po = first?.Status === 'Success' && Array.isArray(first.PostOffice)
+                            ? first.PostOffice[0]
+                            : null;
+                        if (po && (po.District || po.State)) {
+                            return resolve({
+                                city: String(po.District || po.Region || '').trim(),
+                                state: String(po.State || '').trim()
+                            });
+                        }
+                    } catch {
+                        // Ignore malformed JSON
+                    }
+                    resolve(null);
+                });
+            }
+        );
+        req.on('timeout', () => { req.destroy(); resolve(null); });
+        req.on('error', () => resolve(null));
+    });
+}
+
+/**
+ * Resolves city/state from 6-digit Indian pincode via authenticated source store or public fallback.
+ */
+async function lookupPincode(storeUrl, pincode, session = null) {
     const cleanPin = String(pincode || '').replace(/\D/g, '');
     if (!/^\d{6}$/.test(cleanPin)) return null;
-    try {
-        const res = await dynamicApiRequest(storeUrl, 'get-geo-location', { pincode: cleanPin }, false);
-        if (res.data?.status && res.data?.data) {
-            return {
-                city: res.data.data.city || '',
-                state: res.data.data.state || ''
-            };
+
+    if (session?.token) {
+        try {
+            const call = await sourceAuthenticatedCall(session, 'get-geo-location', { pincode: cleanPin });
+            const d = call.data?.data;
+            if (call.data?.status && d) {
+                const city = String(d.city || d.city_name || d.district || '').trim();
+                const state = String(d.state || d.state_name || '').trim();
+                if (city || state) {
+                    return { city, state };
+                }
+            }
+        } catch {
+            // Fall through to public postal lookup
         }
-    } catch {
-        // Non-fatal fallback
     }
-    return null;
+
+    return await fetchPublicPostalPincode(cleanPin);
 }
 
 /**
@@ -566,7 +609,7 @@ async function normalizeShippingAddress(session, rawAddr = {}) {
     let state = String(rawAddr.state || rawAddr.province || '').trim();
 
     if (/^\d{6}$/.test(rawPin) && (!city || !state || state.length <= 3)) {
-        const geo = await lookupPincode(session.storeUrl, rawPin);
+        const geo = await lookupPincode(session.storeUrl, rawPin, session);
         if (geo) {
             if (!city) city = geo.city;
             if (!state || state.length <= 3) state = geo.state;
@@ -612,10 +655,12 @@ async function ensureSourceCartItems(session, expectedItems = []) {
     if (current.cart.items.length === 0) {
         for (const item of expectedItems) {
             if (!item.product_id && !item.slug) continue;
+            const rawSizeId = Number(item.size_id);
+            const resolvedSizeArg = (rawSizeId === 0 && item.size_name) ? null : item.size_id;
             const added = await addToCart(activeSession, {
                 product_id: item.product_id,
                 slug: item.slug,
-                size_id: item.size_id,
+                size_id: resolvedSizeArg,
                 size_name: item.size_name,
                 qty: item.qty || item.quantity || 1
             });
@@ -699,6 +744,7 @@ module.exports = {
     removeCartItem,
     getSavedAddress,
     lookupPincode,
+    normalizeShippingAddress,
     getPastOrders,
     cancelOrder,
     placeSourceOrder

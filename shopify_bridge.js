@@ -14,12 +14,15 @@ const {
     createStoreKey,
     resolveMerchantConfig,
     decodeSessionToken,
-    createSessionToken
+    createSessionToken,
+    createShippingToken,
+    decodeShippingToken
 } = require('./store_key');
 const { getCategories } = require('./categories');
 const {
     getCart,
     getSavedAddress,
+    normalizeShippingAddress,
     placeSourceOrder
 } = require('./shopper_service');
 
@@ -133,7 +136,7 @@ async function createShopifyDraftCheckout(merchantConfig, session, options = {})
         throw new HttpError(400, `"${outOfStock.product_name}" is currently out of stock. Please remove it from cart.`);
     }
 
-    // Best-effort prefill email/shipping if the shopper has saved details on Shoegasm
+    // Best-effort prefill from shopper's saved Shoegasm profile, merged with Cart Drawer form input
     let savedProfile = null;
     try {
         savedProfile = await getSavedAddress(cartResult.session);
@@ -141,7 +144,28 @@ async function createShopifyDraftCheckout(merchantConfig, session, options = {})
         savedProfile = null;
     }
 
-    const latestSessionToken = createSessionToken(cartResult.session);
+    const activeSession = savedProfile?.session || cartResult.session;
+    const latestSessionToken = createSessionToken(activeSession);
+
+    const savedAddr = savedProfile?.address || {};
+    const formAddr = (options.shipping_address && typeof options.shipping_address === 'object')
+        ? options.shipping_address
+        : {};
+    const mergedRawShipping = {
+        first_name: formAddr.first_name ?? savedAddr.first_name ?? activeSession.user?.first_name ?? '',
+        last_name: formAddr.last_name ?? savedAddr.last_name ?? activeSession.user?.last_name ?? '',
+        name: formAddr.name || '',
+        email: formAddr.email ?? savedAddr.email ?? activeSession.user?.email ?? '',
+        address: formAddr.address ?? formAddr.address1 ?? savedAddr.address ?? '',
+        landmark: formAddr.landmark ?? formAddr.address2 ?? savedAddr.landmark ?? '',
+        city: formAddr.city ?? savedAddr.city ?? '',
+        state: formAddr.state ?? formAddr.province ?? savedAddr.state ?? '',
+        pincode: formAddr.pincode ?? formAddr.zip_code ?? formAddr.zip ?? savedAddr.pincode ?? '',
+        mobile_no: formAddr.mobile_no ?? formAddr.phone ?? savedProfile?.mobile_no ?? activeSession.user?.mobile_no ?? ''
+    };
+
+    const normalizedShipping = await normalizeShippingAddress(activeSession, mergedRawShipping);
+    const sealedShippingToken = createShippingToken(normalizedShipping);
 
     const lineItems = items.map(item => {
         const properties = [];
@@ -173,30 +197,26 @@ async function createShopifyDraftCheckout(merchantConfig, session, options = {})
             tags: 'CartBridge',
             note_attributes: [
                 { name: '_cb_session', value: latestSessionToken },
+                { name: '_cb_shipping', value: sealedShippingToken },
                 { name: '_cb_store_url', value: session.storeUrl },
                 { name: '_cb_payment_mode', value: paymentMode }
-            ]
+            ],
+            shipping_address: {
+                first_name: normalizedShipping.first_name,
+                last_name: normalizedShipping.last_name,
+                address1: normalizedShipping.address,
+                address2: normalizedShipping.landmark || '',
+                city: normalizedShipping.city,
+                province: normalizedShipping.state,
+                zip: normalizedShipping.pincode,
+                country: 'India',
+                phone: normalizedShipping.mobile_no
+            }
         }
     };
 
-    const emailCandidate = savedProfile?.address?.email || session.user?.email || '';
-    if (emailCandidate && emailCandidate.includes('@')) {
-        draftOrderPayload.draft_order.email = emailCandidate;
-    }
-
-    const a = savedProfile?.address;
-    if (a && a.address && a.city && a.pincode) {
-        draftOrderPayload.draft_order.shipping_address = {
-            first_name: a.first_name || session.user?.first_name || '',
-            last_name: a.last_name || session.user?.last_name || '',
-            address1: a.address,
-            address2: a.landmark || '',
-            city: a.city,
-            province: a.state || '',
-            zip: String(a.pincode),
-            country: 'India',
-            phone: savedProfile.mobile_no || session.user?.mobile_no || ''
-        };
+    if (normalizedShipping.email && normalizedShipping.email.includes('@')) {
+        draftOrderPayload.draft_order.email = normalizedShipping.email;
     }
 
     const res = await shopifyAdminRequest(
@@ -376,19 +396,59 @@ async function handleShopifyOrderWebhook(rawBodyBuffer, headers = {}, query = {}
         qty: Number(li.quantity) || 1
     })).filter(i => i.product_id || i.slug);
 
+    const sealedShipping = getNoteAttribute(order, '_cb_shipping');
+    let fallbackShipping = null;
+    if (sealedShipping) {
+        try {
+            fallbackShipping = decodeShippingToken(sealedShipping);
+        } catch {
+            fallbackShipping = null;
+        }
+    }
+
     const sAddr = order.shipping_address || order.billing_address || {};
-    const shippingAddress = {
-        first_name: sAddr.first_name || order.customer?.first_name || '',
-        last_name: sAddr.last_name || order.customer?.last_name || '',
-        name: sAddr.name || '',
-        email: order.email || order.contact_email || order.customer?.email || '',
-        address: sAddr.address1 || '',
-        landmark: sAddr.address2 || '',
-        city: sAddr.city || '',
-        state: sAddr.province || sAddr.province_code || '',
-        pincode: sAddr.zip || '',
-        phone: sAddr.phone || order.phone || order.customer?.phone || ''
-    };
+    const hasRealShopifyAddress = Boolean(sAddr.address1 && (sAddr.city || sAddr.zip));
+
+    if (!hasRealShopifyAddress && !fallbackShipping) {
+        try {
+            const savedProfile = await getSavedAddress(decodedSession);
+            if (savedProfile?.address) {
+                fallbackShipping = {
+                    ...savedProfile.address,
+                    mobile_no: savedProfile.mobile_no || decodedSession.user?.mobile_no || ''
+                };
+            }
+        } catch {
+            fallbackShipping = null;
+        }
+    }
+
+    const fb = fallbackShipping || {};
+    const shippingAddress = hasRealShopifyAddress
+        ? {
+            first_name: sAddr.first_name || order.customer?.first_name || fb.first_name || '',
+            last_name: sAddr.last_name || order.customer?.last_name || fb.last_name || '',
+            name: sAddr.name || '',
+            email: order.email || order.contact_email || order.customer?.email || fb.email || '',
+            address: sAddr.address1 || fb.address || '',
+            landmark: sAddr.address2 || fb.landmark || '',
+            city: sAddr.city || fb.city || '',
+            state: sAddr.province || sAddr.province_code || fb.state || '',
+            pincode: sAddr.zip || fb.pincode || '',
+            phone: sAddr.phone || order.phone || order.customer?.phone || fb.mobile_no || ''
+        }
+        : {
+            first_name: fb.first_name || sAddr.first_name || order.customer?.first_name || '',
+            last_name: fb.last_name || sAddr.last_name || order.customer?.last_name || '',
+            name: sAddr.name || '',
+            email: fb.email || order.email || order.contact_email || order.customer?.email || '',
+            address: fb.address || '',
+            landmark: fb.landmark || '',
+            city: fb.city || '',
+            state: fb.state || '',
+            pincode: fb.pincode || '',
+            phone: fb.mobile_no || sAddr.phone || order.phone || order.customer?.phone || ''
+        };
 
     try {
         const placed = await placeSourceOrder(decodedSession, {

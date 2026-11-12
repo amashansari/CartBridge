@@ -57,6 +57,7 @@ const {
     updateCartQty,
     removeCartItem,
     getSavedAddress,
+    lookupPincode,
     getPastOrders,
     cancelOrder,
     placeSourceOrder
@@ -213,6 +214,7 @@ const server = http.createServer(async (req, res) => {
                     { method: 'POST', path: '/api/auth/send-otp', description: 'Send 4-digit OTP to shopper mobile number' },
                     { method: 'POST', path: '/api/auth/verify-otp', description: 'Verify OTP and return stateless cb_session' },
                     { method: 'GET', path: '/api/auth/me', description: 'Current shopper profile & saved shipping address' },
+                    { method: 'GET', path: '/api/geo/pincode?pincode=400050', description: 'Resolve city & state from 6-digit Indian pincode' },
                     { method: 'GET', path: '/api/cart', description: 'Fetch live cart items & payment flags' },
                     { method: 'POST', path: '/api/cart/add', description: 'Add item/size to live source cart' },
                     { method: 'POST', path: '/api/cart/update', description: 'Update item quantity in live source cart' },
@@ -350,6 +352,19 @@ const server = http.createServer(async (req, res) => {
             });
         }
 
+        if (pathname === '/api/geo/pincode' && req.method === 'GET') {
+            const cleanPin = String(query.pincode || query.pin || '').replace(/\D/g, '');
+            if (!/^\d{6}$/.test(cleanPin)) {
+                throw new HttpError(400, 'Please enter a valid 6-digit pincode.');
+            }
+            const { session } = resolveShopperAndMerchant(req, query, body);
+            const geo = await lookupPincode(storeUrl, cleanPin, session);
+            return sendJson(res, 200, {
+                status: 'success',
+                data: geo || { city: '', state: '' }
+            });
+        }
+
         // ============================================================
         // LIVE CART ROUTES
         // ============================================================
@@ -436,7 +451,8 @@ const server = http.createServer(async (req, res) => {
         if (pathname === '/api/checkout/shopify-draft' && req.method === 'POST') {
             const { merchant, session } = resolveShopperAndMerchant(req, query, body);
             const draft = await createShopifyDraftCheckout(merchant, session, {
-                payment_mode: body.payment_mode || 'cod'
+                payment_mode: body.payment_mode || 'cod',
+                shipping_address: body.shipping_address || null
             });
             return sendJson(res, 200, { status: 'success', data: draft });
         }

@@ -595,6 +595,34 @@
     .cb-order-pill.delivered { background: #d1fae5; color: #065f46; }
     .cb-msg-err { color: #dc2626; font-size: 13px; min-height: 18px; margin: 6px 0; }
     .cb-msg-ok { color: #059669; font-size: 13px; min-height: 18px; margin: 6px 0; }
+    .cb-addr-box {
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid #e5e7eb;
+    }
+    .cb-addr-title {
+      font-size: 13px;
+      font-weight: 700;
+      margin-bottom: 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .cb-addr-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .cb-addr-grid input, .cb-addr-full {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 8px 10px;
+      border: 1px solid #d1d5db;
+      border-radius: 7px;
+      font-size: 13px;
+      background: #fff;
+    }
+    .cb-addr-full { margin-top: 8px; }
   </style>
 
   <!-- Shopper Login / Past Orders / Cart Top Bar -->
@@ -733,8 +761,29 @@
         <strong style="font-size:16px;">Your Cart</strong>
         <button type="button" class="cb-btn-sm" id="cb-cart-close-{{ section.id }}">&times;</button>
       </div>
-      <div class="cb-drawer-body" id="cb-cart-body-{{ section.id }}">
-        <p style="color:#6b7280; font-size:14px;">Loading cart...</p>
+      <div class="cb-drawer-body">
+        <div id="cb-cart-body-{{ section.id }}">
+          <p style="color:#6b7280; font-size:14px;">Loading cart...</p>
+        </div>
+        <div id="cb-addr-section-{{ section.id }}" class="cb-addr-box" style="display:none;">
+          <div class="cb-addr-title">
+            <span>Delivery Address (COD)</span>
+            <span id="cb-addr-status-{{ section.id }}" style="font-size:11px; color:#6b7280; font-weight:500;"></span>
+          </div>
+          <div class="cb-addr-grid">
+            <input type="text" id="cb-addr-first-{{ section.id }}" placeholder="First Name *" />
+            <input type="text" id="cb-addr-last-{{ section.id }}" placeholder="Last Name" />
+            <input type="tel" maxlength="10" id="cb-addr-mobile-{{ section.id }}" placeholder="10-digit Mobile *" />
+            <input type="text" inputmode="numeric" maxlength="6" id="cb-addr-pin-{{ section.id }}" placeholder="6-digit Pincode *" />
+            <input type="text" id="cb-addr-city-{{ section.id }}" placeholder="City *" />
+            <input type="text" id="cb-addr-state-{{ section.id }}" placeholder="State *" />
+          </div>
+          <input type="text" id="cb-addr-line1-{{ section.id }}" class="cb-addr-full" placeholder="House No, Building, Street Address *" />
+          <div class="cb-addr-grid" style="margin-top:8px;">
+            <input type="text" id="cb-addr-landmark-{{ section.id }}" placeholder="Landmark (Optional)" />
+            <input type="email" id="cb-addr-email-{{ section.id }}" placeholder="Email (Optional)" />
+          </div>
+        </div>
       </div>
       <div class="cb-drawer-footer">
         <div style="display:flex; justify-content:space-between; font-size:15px; font-weight:700; margin-bottom:6px;">
@@ -846,6 +895,17 @@
     cartDrawer: document.getElementById(`cb-cart-drawer-${sid}`),
     cartClose: document.getElementById(`cb-cart-close-${sid}`),
     cartBody: document.getElementById(`cb-cart-body-${sid}`),
+    addrSection: document.getElementById(`cb-addr-section-${sid}`),
+    addrStatus: document.getElementById(`cb-addr-status-${sid}`),
+    addrFirst: document.getElementById(`cb-addr-first-${sid}`),
+    addrLast: document.getElementById(`cb-addr-last-${sid}`),
+    addrMobile: document.getElementById(`cb-addr-mobile-${sid}`),
+    addrPin: document.getElementById(`cb-addr-pin-${sid}`),
+    addrCity: document.getElementById(`cb-addr-city-${sid}`),
+    addrState: document.getElementById(`cb-addr-state-${sid}`),
+    addrLine1: document.getElementById(`cb-addr-line1-${sid}`),
+    addrLandmark: document.getElementById(`cb-addr-landmark-${sid}`),
+    addrEmail: document.getElementById(`cb-addr-email-${sid}`),
     cartTotal: document.getElementById(`cb-cart-total-${sid}`),
     cartMsg: document.getElementById(`cb-cart-msg-${sid}`),
     cartCheckout: document.getElementById(`cb-cart-checkout-${sid}`)
@@ -1175,6 +1235,9 @@
     const items = state.cart.items || [];
     els.cartTotal.textContent = `${CURRENCY}${state.cart.total || 0}`;
     els.cartCheckout.disabled = items.length === 0 || items.some(i => !i.is_stock);
+    if (els.addrSection) {
+      els.addrSection.style.display = items.length > 0 ? "block" : "none";
+    }
 
     if (items.length === 0) {
       els.cartBody.innerHTML = `<p style="text-align:center; color:#6b7280; padding:32px 12px;">Your cart is empty.</p>`;
@@ -1321,6 +1384,87 @@
     }
   }
 
+  function clearAddressForm() {
+    if (!els.addrFirst) return;
+    els.addrFirst.value = "";
+    els.addrLast.value = "";
+    els.addrMobile.value = "";
+    els.addrPin.value = "";
+    els.addrCity.value = "";
+    els.addrState.value = "";
+    els.addrLine1.value = "";
+    els.addrLandmark.value = "";
+    els.addrEmail.value = "";
+    if (els.addrStatus) els.addrStatus.textContent = "";
+  }
+
+  function applySavedProfileToForm(user, address) {
+    if (!els.addrFirst) return;
+    const u = user || {};
+    const a = address || {};
+    if (!els.addrFirst.value.trim()) els.addrFirst.value = a.first_name || u.first_name || "";
+    if (!els.addrLast.value.trim()) els.addrLast.value = a.last_name || u.last_name || "";
+    if (!els.addrMobile.value.trim()) els.addrMobile.value = u.mobile_no || "";
+    if (!els.addrPin.value.trim()) els.addrPin.value = a.pincode || "";
+    if (!els.addrCity.value.trim()) els.addrCity.value = a.city || "";
+    if (!els.addrState.value.trim()) els.addrState.value = a.state || "";
+    if (!els.addrLine1.value.trim()) els.addrLine1.value = a.address || "";
+    if (!els.addrLandmark.value.trim()) els.addrLandmark.value = a.landmark || "";
+    if (!els.addrEmail.value.trim()) els.addrEmail.value = a.email || u.email || "";
+    if (els.addrStatus && a.address && a.pincode) {
+      els.addrStatus.textContent = "Saved address loaded";
+    }
+  }
+
+  async function loadSavedProfile() {
+    if (!state.sessionToken || !state.user) return;
+    try {
+      const res = await apiGet("/api/auth/me");
+      if (res.data?.authenticated) {
+        if (res.data.user) saveAuthSession(undefined, res.data.user);
+        applySavedProfileToForm(res.data.user || state.user, res.data.address);
+      }
+    } catch (e) {
+      if (e.status === 401) {
+        saveAuthSession("", null);
+        clearAddressForm();
+      }
+    }
+  }
+
+  function readAndValidateShipping() {
+    const first_name = els.addrFirst.value.trim();
+    const last_name = els.addrLast.value.trim();
+    const mobile_no = els.addrMobile.value.replace(/\D/g, "").slice(-10);
+    const pincode = els.addrPin.value.replace(/\D/g, "");
+    const city = els.addrCity.value.trim();
+    const stateName = els.addrState.value.trim();
+    const address = els.addrLine1.value.trim();
+    const landmark = els.addrLandmark.value.trim();
+    const email = els.addrEmail.value.trim();
+
+    if (!first_name) return { field: els.addrFirst, msg: "Please enter your first name." };
+    if (!/^[6-9]\d{9}$/.test(mobile_no)) return { field: els.addrMobile, msg: "Please enter a valid 10-digit mobile number." };
+    if (!/^\d{6}$/.test(pincode)) return { field: els.addrPin, msg: "Please enter a valid 6-digit Indian pincode." };
+    if (!city) return { field: els.addrCity, msg: "Please enter your delivery city." };
+    if (!stateName) return { field: els.addrState, msg: "Please enter your delivery state." };
+    if (!address) return { field: els.addrLine1, msg: "Please enter your house/street address." };
+
+    return {
+      shipping_address: {
+        first_name,
+        last_name,
+        mobile_no,
+        pincode,
+        city,
+        state: stateName,
+        address,
+        landmark,
+        email
+      }
+    };
+  }
+
   async function verifyOtpRequest() {
     const mobile = els.authMobile.value.replace(/\D/g, "");
     const otp = els.authOtp.value.trim();
@@ -1336,6 +1480,7 @@
       saveAuthSession(res.data.session_token, res.data.user);
       els.authModal.classList.remove("open");
       await refreshCart(false);
+      await loadSavedProfile();
 
       const pending = state.afterLoginAction;
       state.afterLoginAction = null;
@@ -1354,11 +1499,22 @@
       openAuthModal(() => proceedToShopifyCheckout());
       return;
     }
+
+    const check = readAndValidateShipping();
+    if (check.msg) {
+      els.cartMsg.textContent = check.msg;
+      if (check.field) check.field.focus();
+      return;
+    }
+
     els.cartMsg.textContent = "";
     els.cartCheckout.disabled = true;
     els.cartCheckout.textContent = "Preparing Shopify Checkout...";
     try {
-      const res = await apiPost("/api/checkout/shopify-draft", { payment_mode: "cod" });
+      const res = await apiPost("/api/checkout/shopify-draft", {
+        payment_mode: "cod",
+        shipping_address: check.shipping_address
+      });
       if (res.data?.invoice_url) {
         window.location.href = res.data.invoice_url;
       } else {
@@ -1468,13 +1624,32 @@
   els.btnLogin.addEventListener("click", () => openAuthModal(null));
   els.btnLogout.addEventListener("click", () => {
     saveAuthSession("", null);
+    clearAddressForm();
     state.cart = { items: [], count: 0, total: 0 };
     renderCartDrawer();
     renderTopBar();
     refreshCart(false);
   });
   els.btnOrders.addEventListener("click", () => openPastOrders(1));
-  els.btnCart.addEventListener("click", () => refreshCart(true));
+  els.btnCart.addEventListener("click", () => {
+    refreshCart(true);
+    loadSavedProfile();
+  });
+  if (els.addrPin) {
+    els.addrPin.addEventListener("input", async () => {
+      const clean = els.addrPin.value.replace(/\D/g, "");
+      if (clean !== els.addrPin.value) els.addrPin.value = clean;
+      if (clean.length === 6) {
+        try {
+          const geoRes = await apiGet(`/api/geo/pincode?pincode=${clean}`);
+          if (geoRes.data?.city) els.addrCity.value = geoRes.data.city;
+          if (geoRes.data?.state) els.addrState.value = geoRes.data.state;
+        } catch (err) {
+          console.warn("Pincode lookup skipped:", err.message);
+        }
+      }
+    });
+  }
   els.cartClose.addEventListener("click", () => els.cartDrawer.classList.remove("open"));
   els.cartDrawer.addEventListener("click", (e) => {
     if (e.target === els.cartDrawer) els.cartDrawer.classList.remove("open");
@@ -1569,6 +1744,7 @@
   loadCategories();
   loadProducts();
   refreshCart(false);
+  loadSavedProfile();
 })();
 </script>
 

@@ -12,6 +12,7 @@ const crypto = require('crypto');
 
 const KEY_PREFIX = 'cb_key_v1_';
 const SESSION_PREFIX = 'cb_sess_v1_';
+const SHIPPING_PREFIX = 'cb_ship_v1_';
 const DEV_FALLBACK_SECRET = 'cartbridge-dev-only-master-key-change-in-render';
 let warnedFallback = false;
 
@@ -235,6 +236,44 @@ function decodeSessionToken(sessionToken) {
 }
 
 /**
+ * Encrypts normalized shipping details into an opaque token (`cb_ship_v1_...`)
+ * for Shopify Draft Order note_attributes (protects multi-store webhooks against Shopify PCD redaction).
+ */
+function createShippingToken(addr = {}) {
+    return sealToken(SHIPPING_PREFIX, {
+        v: 1,
+        fn: String(addr.first_name || '').trim(),
+        ln: String(addr.last_name || '').trim(),
+        em: String(addr.email || '').trim(),
+        a1: String(addr.address || '').trim(),
+        a2: String(addr.landmark || '').trim(),
+        ct: String(addr.city || '').trim(),
+        st: String(addr.state || '').trim(),
+        pc: String(addr.pincode || addr.zip_code || '').trim(),
+        ph: String(addr.mobile_no || '').trim()
+    });
+}
+
+/**
+ * Decrypts a `cb_ship_v1_...` shipping token.
+ */
+function decodeShippingToken(shippingToken) {
+    const p = unsealToken(shippingToken, SHIPPING_PREFIX, 'shipping details');
+    return {
+        first_name: p.fn || '',
+        last_name: p.ln || '',
+        email: p.em || '',
+        address: p.a1 || '',
+        landmark: p.a2 || '',
+        city: p.ct || '',
+        state: p.st || '',
+        pincode: p.pc || '',
+        zip_code: p.pc || '',
+        mobile_no: p.ph || ''
+    };
+}
+
+/**
  * Extracts raw session token string from headers / query / body, if present.
  */
 function extractRawSessionToken(req, body = {}, query = {}) {
@@ -254,6 +293,7 @@ module.exports = {
     HttpError,
     KEY_PREFIX,
     SESSION_PREFIX,
+    SHIPPING_PREFIX,
     isMasterKeyConfigured,
     normalizeUrl,
     normalizeShopifyDomain,
@@ -263,5 +303,7 @@ module.exports = {
     compactUser,
     createSessionToken,
     decodeSessionToken,
+    createShippingToken,
+    decodeShippingToken,
     extractRawSessionToken
 };
