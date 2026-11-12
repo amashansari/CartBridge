@@ -7,8 +7,13 @@ const { dynamicApiRequest, CDN } = require('./client');
 const { getCategories } = require('./categories');
 
 function normalizeProduct(raw) {
-    const basicPrice = Number(raw.basicPrice) || 0;
-    const oldPrice = Number(raw.oldPrice) || 0;
+    const margin = Number(raw.wpMarginAmount) || Number(raw.marginAmount) || 0;
+    const basePrice = Number(raw.basicPrice) || 0;
+    const basicPrice = margin > 0
+        ? basePrice + margin
+        : (Number(raw.wpBasicPrice) || basePrice);
+    const rawOldPrice = Number(raw.oldPrice) || 0;
+    const oldPrice = rawOldPrice > 0 ? rawOldPrice + margin : 0;
     const discount = oldPrice > basicPrice ? Math.round(((oldPrice - basicPrice) / oldPrice) * 100) : 0;
 
     return {
@@ -16,6 +21,8 @@ function normalizeProduct(raw) {
         name: raw.productName,
         slug: raw.siteSlug,
         price: basicPrice,
+        base_price: basePrice,
+        margin_amount: margin,
         compare_at_price: oldPrice,
         discount_percent: discount,
         image_url: raw.image ? `${CDN.PRODUCT_LG}${raw.image}` : null,

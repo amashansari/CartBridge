@@ -54,8 +54,13 @@ async function getProductDetail(slugOrUrl, customStoreUrl = null) {
     }
 
     const raw = response.data.data;
-    const basicPrice = Number(raw.basicPrice) || 0;
-    const oldPrice = Number(raw.oldPrice) || 0;
+    const margin = Number(raw.wpMarginAmount) || Number(raw.marginAmount) || 0;
+    const basePrice = Number(raw.basicPrice) || 0;
+    const basicPrice = margin > 0
+        ? basePrice + margin
+        : (Number(raw.wpBasicPrice) || basePrice);
+    const rawOldPrice = Number(raw.oldPrice) || 0;
+    const oldPrice = rawOldPrice > 0 ? rawOldPrice + margin : 0;
     const discount = oldPrice > basicPrice ? Math.round(((oldPrice - basicPrice) / oldPrice) * 100) : (raw.discount || 0);
 
     const galleryImages = (raw.gallery || [])
@@ -71,8 +76,10 @@ async function getProductDetail(slugOrUrl, customStoreUrl = null) {
 
     const rawSizes = raw.sizes || [];
     const variants = rawSizes.map(s => {
-        const vPrice = Number(s.price) || basicPrice;
-        const vOldPrice = Number(s.oldPrice) || oldPrice;
+        const sBase = Number(s.price);
+        const vPrice = sBase > 0 ? sBase + margin : basicPrice;
+        const sOldBase = Number(s.oldPrice);
+        const vOldPrice = sOldBase > 0 ? sOldBase + margin : oldPrice;
         const vQty = Number(s.qty) || 0;
 
         return {
@@ -98,6 +105,8 @@ async function getProductDetail(slugOrUrl, customStoreUrl = null) {
         category_id: raw.categoryId,
         vendor_mobile: raw.vendor_mobile_no || null,
         price: basicPrice,
+        base_price: basePrice,
+        margin_amount: margin,
         compare_at_price: oldPrice,
         discount_percent: discount,
         currency: 'INR',
