@@ -4,16 +4,23 @@
   and creates zero-storage Shopify Draft Order Checkouts directly through your Render API.
 {% endcomment %}
 
-<section id="cb-catalog-{{ section.id }}" class="cb-catalog-wrapper page-width section-{{ section.id }}-padding {% if section.settings.color_scheme %}color-{{ section.settings.color_scheme }} gradient{% endif %}">
+<section id="cb-catalog-{{ section.id }}" class="cb-catalog-wrapper page-width">
   <style>
-    /* Theme-Adaptive Variables & Container */
+    /* User-Configurable Theme Colors (Color Picker in Theme Editor) */
+    #cb-catalog-{{ section.id }} {
+      --cb-primary: {{ section.settings.primary_color | default: '#111827' }};
+      --cb-primary-text: {{ section.settings.primary_text_color | default: '#ffffff' }};
+      --cb-badge: {{ section.settings.badge_color | default: '#dc2626' }};
+      --cb-card-bg: {{ section.settings.card_bg | default: '#ffffff' }};
+    }
+
     .cb-catalog-wrapper {
       max-width: var(--page-width, 1280px);
       margin: 0 auto;
       padding-top: calc(var(--spacing-sections-desktop, 36px) * 0.5);
       padding-bottom: var(--spacing-sections-desktop, 48px);
-      font-family: var(--font-body-family, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
-      color: rgb(var(--color-foreground, var(--color-base-text, 17, 24, 39)));
+      font-family: inherit;
+      color: inherit;
       box-sizing: border-box;
     }
 
@@ -26,14 +33,14 @@
       gap: 10px;
       margin-bottom: 20px;
       padding: 12px 16px;
-      background-color: rgba(var(--color-foreground, var(--color-base-text, 17, 24, 39)), 0.03);
-      border: 1px solid rgba(var(--color-foreground, var(--color-base-text, 17, 24, 39)), 0.12);
+      background-color: rgba(0, 0, 0, 0.02);
+      border: 1px solid rgba(0, 0, 0, 0.08);
       border-radius: var(--card-corner-radius, 10px);
     }
     .cb-brand-label {
       font-size: 13px;
       font-weight: 600;
-      color: rgb(var(--color-foreground, var(--color-base-text, 55, 65, 81)));
+      color: inherit;
     }
     .cb-account-actions {
       display: flex;
@@ -47,9 +54,9 @@
       gap: 6px;
       padding: 8px 14px;
       border-radius: var(--buttons-radius, 8px);
-      border: 1px solid rgba(var(--color-foreground, var(--color-base-text, 17, 24, 39)), 0.18);
-      background-color: rgb(var(--color-background, var(--color-base-background-1, 255, 255, 255)));
-      color: rgb(var(--color-foreground, var(--color-base-text, 17, 24, 39)));
+      border: 1px solid rgba(0, 0, 0, 0.15);
+      background-color: var(--cb-card-bg);
+      color: inherit;
       font-family: inherit;
       font-size: 13px;
       font-weight: 600;
@@ -57,12 +64,12 @@
       transition: all 0.2s ease;
     }
     .cb-btn-sm:hover {
-      background-color: rgba(var(--color-foreground, var(--color-base-text, 17, 24, 39)), 0.06);
-      border-color: rgba(var(--color-foreground, var(--color-base-text, 17, 24, 39)), 0.35);
+      background-color: rgba(0, 0, 0, 0.05);
+      border-color: rgba(0, 0, 0, 0.3);
     }
     .cb-btn-sm.primary {
-      background-color: rgb(var(--color-button, var(--color-base-accent-1, 17, 24, 39)));
-      color: rgb(var(--color-button-text, 255, 255, 255));
+      background-color: var(--cb-primary);
+      color: var(--cb-primary-text);
       border: 1px solid transparent;
     }
     .cb-btn-sm.primary:hover {
@@ -77,8 +84,8 @@
       height: 18px;
       padding: 0 5px;
       border-radius: 999px;
-      background-color: rgb(var(--color-badge-background, 220, 38, 38));
-      color: rgb(var(--color-badge-text, 255, 255, 255));
+      background-color: var(--cb-badge);
+      color: #ffffff;
       font-size: 11px;
       font-weight: 700;
     }
@@ -101,7 +108,7 @@
       overflow: hidden;
       max-height: 380px;
       position: relative;
-      background-color: rgba(var(--color-foreground, var(--color-base-text, 17, 24, 39)), 0.04);
+      background-color: rgba(0, 0, 0, 0.03);
     }
     .cb-banner-item img {
       width: 100%;
@@ -124,15 +131,15 @@
       display: flex;
       flex: 1 1 280px;
       max-width: 480px;
-      border: 1px solid rgba(var(--color-foreground, var(--color-base-text, 17, 24, 39)), 0.2);
+      border: 1px solid rgba(0, 0, 0, 0.18);
       border-radius: var(--inputs-radius, 8px);
       overflow: hidden;
-      background-color: rgb(var(--color-background, var(--color-base-background-1, 255, 255, 255)));
+      background-color: var(--cb-card-bg);
       transition: border-color 0.2s ease, box-shadow 0.2s ease;
     }
     .cb-search-box:focus-within {
-      border-color: rgb(var(--color-button, var(--color-base-accent-1, 17, 24, 39)));
-      box-shadow: 0 0 0 1px rgb(var(--color-button, var(--color-base-accent-1, 17, 24, 39)));
+      border-color: var(--cb-primary);
+      box-shadow: 0 0 0 1px var(--cb-primary);
     }
     .cb-search-box input {
       flex: 1;
@@ -142,18 +149,18 @@
       outline: none;
       font-family: inherit;
       background: transparent;
-      color: rgb(var(--color-foreground, var(--color-base-text, 17, 24, 39)));
+      color: inherit;
     }
     .cb-search-box button {
-      background-color: rgb(var(--color-button, var(--color-base-accent-1, 17, 24, 39)));
-      color: rgb(var(--color-button-text, 255, 255, 255));
+      background-color: var(--cb-primary);
+      color: var(--cb-primary-text);
       border: none;
       padding: 0 20px;
       font-size: 14px;
       font-weight: 600;
       font-family: inherit;
       cursor: pointer;
-      transition: opacity 0.2s ease;
+      transition: opacity 0.2s ease, filter 0.2s ease;
     }
     .cb-search-box button:hover {
       filter: brightness(0.9);
@@ -167,17 +174,17 @@
     }
     .cb-sort-select {
       padding: 10px 14px;
-      border: 1px solid rgba(var(--color-foreground, var(--color-base-text, 17, 24, 39)), 0.2);
+      border: 1px solid rgba(0, 0, 0, 0.18);
       border-radius: var(--inputs-radius, 8px);
       font-size: 14px;
       font-family: inherit;
-      background-color: rgb(var(--color-background, var(--color-base-background-1, 255, 255, 255)));
-      color: rgb(var(--color-foreground, var(--color-base-text, 17, 24, 39)));
+      background-color: var(--cb-card-bg);
+      color: inherit;
       cursor: pointer;
     }
     .cb-count-badge {
       font-size: 13px;
-      color: rgba(var(--color-foreground, var(--color-base-text, 17, 24, 39)), 0.65);
+      color: rgba(0, 0, 0, 0.55);
     }
 
     /* Categories Strip */
@@ -196,23 +203,23 @@
       gap: 6px;
       padding: 8px 16px;
       border-radius: var(--buttons-radius-outset, 999px);
-      border: 1px solid rgba(var(--color-foreground, var(--color-base-text, 17, 24, 39)), 0.16);
-      background-color: rgb(var(--color-background, var(--color-base-background-1, 255, 255, 255)));
+      border: 1px solid rgba(0, 0, 0, 0.15);
+      background-color: var(--cb-card-bg);
       font-size: 13px;
       font-weight: 500;
       font-family: inherit;
-      color: rgb(var(--color-foreground, var(--color-base-text, 17, 24, 39)));
+      color: inherit;
       cursor: pointer;
       transition: all 0.2s ease;
     }
     .cb-cat-pill:hover {
-      border-color: rgb(var(--color-button, var(--color-base-accent-1, 17, 24, 39)));
-      background-color: rgba(var(--color-foreground, var(--color-base-text, 17, 24, 39)), 0.04);
+      border-color: var(--cb-primary);
+      background-color: rgba(0, 0, 0, 0.04);
     }
     .cb-cat-pill.active {
-      background-color: rgb(var(--color-button, var(--color-base-accent-1, 17, 24, 39)));
-      color: rgb(var(--color-button-text, 255, 255, 255));
-      border-color: rgb(var(--color-button, var(--color-base-accent-1, 17, 24, 39)));
+      background-color: var(--cb-primary);
+      color: var(--cb-primary-text);
+      border-color: var(--cb-primary);
     }
     .cb-cat-pill img {
       width: 20px;
@@ -229,11 +236,11 @@
       min-height: 240px;
     }
     .cb-card {
-      border: var(--card-border-width, 1px) solid rgba(var(--color-foreground, var(--color-base-text, 17, 24, 39)), var(--card-border-opacity, 0.12));
+      border: 1px solid rgba(0, 0, 0, 0.1);
       border-radius: var(--card-corner-radius, 12px);
       overflow: hidden;
-      background-color: rgb(var(--color-background, var(--color-base-background-1, 255, 255, 255)));
-      box-shadow: var(--card-shadow-horizontal-offset, 0px) var(--card-shadow-vertical-offset, 2px) var(--card-shadow-blur-radius, 8px) rgba(var(--color-shadow, 0, 0, 0), var(--card-shadow-opacity, 0.05));
+      background-color: var(--cb-card-bg);
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05);
       display: flex;
       flex-direction: column;
       cursor: pointer;
@@ -241,13 +248,13 @@
     }
     .cb-card:hover {
       transform: translateY(-3px);
-      box-shadow: var(--card-shadow-horizontal-offset, 0px) var(--card-shadow-vertical-offset, 8px) var(--card-shadow-blur-radius, 20px) rgba(var(--color-shadow, 0, 0, 0), calc(var(--card-shadow-opacity, 0.05) * 2 + 0.08));
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.1);
     }
     .cb-card-img-wrap {
       position: relative;
       width: 100%;
       padding-top: 100%;
-      background-color: rgba(var(--color-foreground, var(--color-base-text, 17, 24, 39)), 0.03);
+      background-color: rgba(0, 0, 0, 0.02);
       overflow: hidden;
     }
     .cb-card-img-wrap img {
@@ -266,8 +273,8 @@
       position: absolute;
       top: 10px;
       left: 10px;
-      background-color: rgb(var(--color-badge-background, 220, 38, 38));
-      color: rgb(var(--color-badge-text, 255, 255, 255));
+      background-color: var(--cb-badge);
+      color: #ffffff;
       font-size: 11px;
       font-weight: 700;
       padding: 3px 8px;
@@ -283,11 +290,11 @@
       gap: 8px;
     }
     .cb-card-title {
-      font-family: var(--font-heading-family, var(--font-body-family, inherit));
+      font-family: inherit;
       font-size: 15px;
       font-weight: 600;
       line-height: 1.35;
-      color: rgb(var(--color-foreground, var(--color-base-text, 17, 24, 39)));
+      color: inherit;
       display: -webkit-box;
       -webkit-line-clamp: 2;
       -webkit-box-orient: vertical;
@@ -296,7 +303,7 @@
     }
     .cb-card-sizes {
       font-size: 11px;
-      color: rgba(var(--color-foreground, var(--color-base-text, 17, 24, 39)), 0.6);
+      color: rgba(0, 0, 0, 0.55);
     }
     .cb-card-price-row {
       display: flex;
@@ -306,11 +313,11 @@
     .cb-price {
       font-size: 17px;
       font-weight: 700;
-      color: rgb(var(--color-foreground, var(--color-base-text, 17, 24, 39)));
+      color: inherit;
     }
     .cb-old-price {
       font-size: 13px;
-      color: rgba(var(--color-foreground, var(--color-base-text, 17, 24, 39)), 0.45);
+      color: rgba(0, 0, 0, 0.4);
       text-decoration: line-through;
     }
 
@@ -369,8 +376,8 @@
     }
     .cb-modal-backdrop.open { display: flex; }
     .cb-modal {
-      background-color: rgb(var(--color-background, var(--color-base-background-1, 255, 255, 255)));
-      color: rgb(var(--color-foreground, var(--color-base-text, 17, 24, 39)));
+      background-color: var(--cb-card-bg);
+      color: inherit;
       border-radius: var(--popup-corner-radius, 16px);
       max-width: 860px;
       width: 100%;
@@ -400,8 +407,8 @@
       position: absolute;
       top: 14px;
       right: 16px;
-      background-color: rgba(var(--color-foreground, var(--color-base-text, 17, 24, 39)), 0.08);
-      color: rgb(var(--color-foreground, var(--color-base-text, 17, 24, 39)));
+      background-color: rgba(0, 0, 0, 0.06);
+      color: inherit;
       border: none;
       width: 34px;
       height: 34px;
@@ -414,13 +421,13 @@
       transition: background-color 0.15s ease;
     }
     .cb-modal-close:hover {
-      background-color: rgba(var(--color-foreground, var(--color-base-text, 17, 24, 39)), 0.16);
+      background-color: rgba(0, 0, 0, 0.12);
     }
     .cb-modal-main-img {
       width: 100%;
       height: 320px;
       object-fit: contain;
-      background-color: rgba(var(--color-foreground, var(--color-base-text, 17, 24, 39)), 0.03);
+      background-color: rgba(0, 0, 0, 0.02);
       border-radius: var(--card-corner-radius, 10px);
     }
     .cb-modal-thumbs {
@@ -438,7 +445,7 @@
       cursor: pointer;
     }
     .cb-modal-thumbs img.active {
-      border-color: rgb(var(--color-button, var(--color-base-accent-1, 17, 24, 39)));
+      border-color: var(--cb-primary);
     }
     .cb-size-grid {
       display: flex;
@@ -448,9 +455,9 @@
     }
     .cb-size-btn {
       padding: 8px 14px;
-      border: 1px solid rgba(var(--color-foreground, var(--color-base-text, 17, 24, 39)), 0.2);
-      background-color: rgb(var(--color-background, var(--color-base-background-1, 255, 255, 255)));
-      color: rgb(var(--color-foreground, var(--color-base-text, 17, 24, 39)));
+      border: 1px solid rgba(0, 0, 0, 0.18);
+      background-color: var(--cb-card-bg);
+      color: inherit;
       border-radius: var(--buttons-radius, 8px);
       font-size: 13px;
       font-weight: 600;
@@ -459,9 +466,9 @@
       transition: all 0.15s ease;
     }
     .cb-size-btn.selected {
-      background-color: rgb(var(--color-button, var(--color-base-accent-1, 17, 24, 39)));
-      color: rgb(var(--color-button-text, 255, 255, 255));
-      border-color: rgb(var(--color-button, var(--color-base-accent-1, 17, 24, 39)));
+      background-color: var(--cb-primary);
+      color: var(--cb-primary-text);
+      border-color: var(--cb-primary);
     }
     .cb-size-btn:disabled {
       opacity: 0.35;
@@ -472,16 +479,16 @@
     .cb-qty-row {
       display: inline-flex;
       align-items: center;
-      border: 1px solid rgba(var(--color-foreground, var(--color-base-text, 17, 24, 39)), 0.2);
+      border: 1px solid rgba(0, 0, 0, 0.18);
       border-radius: var(--inputs-radius, 8px);
       overflow: hidden;
       margin-bottom: 14px;
-      background-color: rgb(var(--color-background, var(--color-base-background-1, 255, 255, 255)));
+      background-color: var(--cb-card-bg);
     }
     .cb-qty-row button {
       border: none;
-      background-color: rgba(var(--color-foreground, var(--color-base-text, 17, 24, 39)), 0.05);
-      color: rgb(var(--color-foreground, var(--color-base-text, 17, 24, 39)));
+      background-color: rgba(0, 0, 0, 0.04);
+      color: inherit;
       width: 36px;
       height: 36px;
       font-size: 16px;
@@ -493,15 +500,15 @@
       text-align: center;
       font-size: 14px;
       font-weight: 600;
-      color: rgb(var(--color-foreground, var(--color-base-text, 17, 24, 39)));
+      color: inherit;
     }
     .cb-primary-btn {
       width: 100%;
       padding: 13px 18px;
       border: none;
       border-radius: var(--buttons-radius, 10px);
-      background-color: rgb(var(--color-button, var(--color-base-accent-1, 17, 24, 39)));
-      color: rgb(var(--color-button-text, 255, 255, 255));
+      background-color: var(--cb-primary);
+      color: var(--cb-primary-text);
       font-family: inherit;
       font-size: 14px;
       font-weight: 700;
@@ -517,19 +524,19 @@
     /* Auth Inputs */
     .cb-input-group {
       display: flex;
-      border: 1px solid rgba(var(--color-foreground, var(--color-base-text, 17, 24, 39)), 0.22);
+      border: 1px solid rgba(0, 0, 0, 0.18);
       border-radius: var(--inputs-radius, 9px);
       overflow: hidden;
       margin-bottom: 12px;
-      background-color: rgb(var(--color-background, var(--color-base-background-1, 255, 255, 255)));
+      background-color: var(--cb-card-bg);
     }
     .cb-input-prefix {
       padding: 10px 14px;
-      background-color: rgba(var(--color-foreground, var(--color-base-text, 17, 24, 39)), 0.05);
+      background-color: rgba(0, 0, 0, 0.04);
       font-size: 14px;
       font-weight: 600;
-      color: rgb(var(--color-foreground, var(--color-base-text, 17, 24, 39)));
-      border-right: 1px solid rgba(var(--color-foreground, var(--color-base-text, 17, 24, 39)), 0.18);
+      color: inherit;
+      border-right: 1px solid rgba(0, 0, 0, 0.15);
     }
     .cb-input-group input, .cb-field-input {
       width: 100%;
@@ -539,10 +546,10 @@
       font-size: 15px;
       font-family: inherit;
       background: transparent;
-      color: rgb(var(--color-foreground, var(--color-base-text, 17, 24, 39)));
+      color: inherit;
     }
     .cb-field-input {
-      border: 1px solid rgba(var(--color-foreground, var(--color-base-text, 17, 24, 39)), 0.22);
+      border: 1px solid rgba(0, 0, 0, 0.18);
       border-radius: var(--inputs-radius, 9px);
       margin-bottom: 12px;
       letter-spacing: 4px;
@@ -566,8 +573,8 @@
       width: 100%;
       max-width: 440px;
       height: 100%;
-      background-color: rgb(var(--color-background, var(--color-base-background-1, 255, 255, 255)));
-      color: rgb(var(--color-foreground, var(--color-base-text, 17, 24, 39)));
+      background-color: var(--cb-card-bg);
+      color: inherit;
       display: flex;
       flex-direction: column;
       box-shadow: -8px 0 35px rgba(0,0,0,0.18);
@@ -1841,11 +1848,38 @@
   "name": "CartBridge Live Catalog",
   "settings": [
     {
-      "type": "color_scheme",
-      "id": "color_scheme",
-      "label": "Color scheme",
-      "default": "scheme-1",
-      "info": "Applies your theme colors, fonts, and contrast automatically (Dawn / OS 2.0)."
+      "type": "header",
+      "content": "Theme Colors & Styling"
+    },
+    {
+      "type": "color",
+      "id": "primary_color",
+      "label": "Primary Accent Color",
+      "default": "#111827",
+      "info": "Used for buttons, active pills, highlights, and checkout"
+    },
+    {
+      "type": "color",
+      "id": "primary_text_color",
+      "label": "Primary Button Text Color",
+      "default": "#ffffff"
+    },
+    {
+      "type": "color",
+      "id": "badge_color",
+      "label": "Discount & Cart Badge Color",
+      "default": "#dc2626",
+      "info": "Used for the sale discount % tag and the cart badge"
+    },
+    {
+      "type": "color",
+      "id": "card_bg",
+      "label": "Card & Modal Background",
+      "default": "#ffffff"
+    },
+    {
+      "type": "header",
+      "content": "API & Store Configuration"
     },
     {
       "type": "text",
