@@ -46,7 +46,8 @@ const { searchProducts } = require('./search');
 const {
     HttpError,
     resolveMerchantConfig,
-    extractRawSessionToken
+    extractRawSessionToken,
+    normalizeUrl
 } = require('./store_key');
 const {
     buildSessionContext,
@@ -78,10 +79,49 @@ const CORS_HEADERS = {
     'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Store-URL, X-CB-Session, X-CB-Store-Key'
 };
 
+const SECURITY_HEADERS = {
+    ...CORS_HEADERS,
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'SAMEORIGIN',
+    'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'Content-Security-Policy': "default-src 'self' 'unsafe-inline' https:; img-src * data: blob:; connect-src *;"
+};
+
+// In-memory sliding-window rate limiter (DoS / Brute-Force / Denial-of-Wallet protection)
+const rateLimitMap = new Map();
+setInterval(() => {
+    const now = Date.now();
+    for (const [key, bucket] of rateLimitMap.entries()) {
+        if (now > bucket.resetTime) {
+            rateLimitMap.delete(key);
+        }
+    }
+}, 60000).unref();
+
+function checkRateLimit(key, maxRequests = 60, windowMs = 60000) {
+    if (process.env.NODE_ENV === 'test') return; // Bypass during automated unit/load benchmark testing
+    const now = Date.now();
+    let bucket = rateLimitMap.get(key);
+    if (!bucket || now > bucket.resetTime) {
+        bucket = { count: 0, resetTime: now + windowMs };
+        rateLimitMap.set(key, bucket);
+    }
+    bucket.count++;
+    if (bucket.count > maxRequests) {
+        const retryAfter = Math.max(1, Math.ceil((bucket.resetTime - now) / 1000));
+        throw new HttpError(429, `Too many requests. Please retry after ${retryAfter} seconds.`, { retry_after: retryAfter });
+    }
+}
+
+function getClientIp(req) {
+    return req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress || '127.0.0.1';
+}
+
 function sendJson(res, statusCode, data) {
     const jsonStr = JSON.stringify(data, null, 2);
     res.writeHead(statusCode, {
-        ...CORS_HEADERS,
+        ...SECURITY_HEADERS,
         'Content-Type': 'application/json',
         'Content-Length': Buffer.byteLength(jsonStr)
     });
@@ -90,6 +130,7 @@ function sendJson(res, statusCode, data) {
 
 function sendHtml(res, statusCode, htmlStr) {
     res.writeHead(statusCode, {
+        ...SECURITY_HEADERS,
         'Content-Type': 'text/html; charset=utf-8',
         'Content-Length': Buffer.byteLength(htmlStr)
     });
@@ -100,16 +141,20 @@ function readRawBody(req, maxBytes = 2 * 1024 * 1024) {
     return new Promise((resolve, reject) => {
         const chunks = [];
         let total = 0;
+        let rejected = false;
         req.on('data', chunk => {
+            if (rejected) return; // Discard trailing data to avoid TCP window deadlock
             total += chunk.length;
             if (total > maxBytes) {
+                rejected = true;
                 reject(new HttpError(413, 'Request body too large'));
-                req.destroy();
                 return;
             }
             chunks.push(chunk);
         });
-        req.on('end', () => resolve(Buffer.concat(chunks)));
+        req.on('end', () => {
+            if (!rejected) resolve(Buffer.concat(chunks));
+        });
         req.on('error', reject);
     });
 }
@@ -185,6 +230,7 @@ const server = http.createServer(async (req, res) => {
         }
 
         if (pathname === '/api/setup/store-key' && req.method === 'POST') {
+            checkRateLimit(`setup_${getClientIp(req)}`, 15, 60000);
             const proto = req.headers['x-forwarded-proto'] || 'https';
             const host = req.headers.host || '';
             const defaultBase = host ? `${proto}://${host}` : '';
@@ -250,6 +296,11 @@ const server = http.createServer(async (req, res) => {
             if (query.maxPrice !== undefined && query.maxPrice !== '') payload.max_price = Number(query.maxPrice);
 
             const response = await dynamicApiRequest(storeUrl, 'category-products', payload, true);
+            if (response.status >= 400 || response.data?.status === false || response.error) {
+                const upstreamMsg = response.data?.message || response.error || 'Failed to fetch catalog from source store';
+                const errorStatus = response.error ? 502 : (response.status >= 500 ? 502 : (response.status || 502));
+                throw new HttpError(errorStatus, upstreamMsg);
+            }
             const rawList = response.data?.data || [];
             const products = rawList.map(normalizeProduct);
             const total = response.data?.in_stock_count ?? response.data?.total_product ?? products.length;
@@ -282,7 +333,7 @@ const server = http.createServer(async (req, res) => {
             if (!target) {
                 throw new HttpError(400, 'Missing parameter: ?url=<full_product_url> or ?slug=<slug>');
             }
-            const overrideStore = query.store || (String(target).startsWith('http') ? null : storeUrl);
+            const overrideStore = query.store ? normalizeUrl(query.store) : (String(target).startsWith('http') ? null : storeUrl);
             const product = await getProductDetail(target, overrideStore);
             return sendJson(res, 200, { status: 'success', data: product });
         }
@@ -317,12 +368,14 @@ const server = http.createServer(async (req, res) => {
         // SHOPPER AUTH ROUTES (OTP Login)
         // ============================================================
         if (pathname === '/api/auth/send-otp' && req.method === 'POST') {
+            checkRateLimit(`otp_send_${getClientIp(req)}_${body.mobile_no || ''}`, 5, 60000);
             const { session } = resolveShopperAndMerchant(req, query, body);
             const result = await sendOtp(session, { mobile_no: body.mobile_no, resend: body.resend });
             return sendJson(res, 200, { status: 'success', data: result });
         }
 
         if (pathname === '/api/auth/verify-otp' && req.method === 'POST') {
+            checkRateLimit(`otp_verify_${getClientIp(req)}_${body.mobile_no || ''}`, 10, 60000);
             const { session } = resolveShopperAndMerchant(req, query, body);
             const result = await verifyOtp(session, { mobile_no: body.mobile_no, otp: body.otp });
             return sendJson(res, 200, {
@@ -492,21 +545,55 @@ const server = http.createServer(async (req, res) => {
     } catch (err) {
         const statusCode = err.statusCode || 500;
         if (statusCode >= 500 && statusCode !== 501) {
-            console.error('Server error:', err);
+            console.error('[SERVER ERROR]', err);
         } else {
-            console.warn(`Client/Bridge notice (${statusCode}):`, err.message);
+            console.warn(`[CLIENT NOTICE ${statusCode}]:`, err.message);
         }
+
+        // Sanitize internal error messages in production to prevent information disclosure
+        const clientMessage = (statusCode === 500)
+            ? 'Internal Server Error'
+            : (err.message || 'Internal Server Error');
+
         sendJson(res, statusCode, {
             status: 'error',
-            message: err.message || 'Internal Server Error',
+            message: clientMessage,
             ...(err.details ? { details: err.details } : {})
         });
     }
 });
+
+// Configure production reverse-proxy keep-alive alignments (Cloudflare / Render / ALB)
+server.keepAliveTimeout = 65000;
+server.headersTimeout = 66000;
 
 server.listen(PORT, HOST, () => {
     console.log(`\n======================================================`);
     console.log(` CartBridge Multi-Brand Gateway running at http://${HOST}:${PORT}`);
     console.log(` Live Catalog + OTP Login + Cart + Shopify Order Relay`);
     console.log(`======================================================\n`);
+});
+
+// Graceful shutdown on SIGTERM / SIGINT signals
+function gracefulShutdown(signal) {
+    console.log(`\nReceived ${signal}. Shutting down CartBridge gracefully...`);
+    server.close(() => {
+        console.log('CartBridge HTTP server closed cleanly. Exiting.');
+        process.exit(0);
+    });
+    setTimeout(() => {
+        console.error('Forced exit after shutdown timeout.');
+        process.exit(1);
+    }, 10000).unref();
+}
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+
+process.on('unhandledRejection', (reason) => {
+    console.error('[UNHANDLED REJECTION]', reason);
+});
+
+process.on('uncaughtException', (err) => {
+    console.error('[UNCAUGHT EXCEPTION]', err);
 });

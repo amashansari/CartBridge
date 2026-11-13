@@ -5,7 +5,23 @@
  */
 
 function renderSetupPage(defaultCallbackBase = '') {
-    const safeCallback = String(defaultCallbackBase || '').replace(/"/g, '&quot;');
+    let cleanCallback = '';
+    try {
+        if (defaultCallbackBase) {
+            const u = new URL(defaultCallbackBase);
+            if (u.protocol === 'https:' || u.protocol === 'http:') {
+                cleanCallback = u.origin;
+            }
+        }
+    } catch {
+        cleanCallback = '';
+    }
+    const safeCallback = String(cleanCallback)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
     return `<!doctype html>
 <html lang="en">
 <head>

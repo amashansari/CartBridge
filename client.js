@@ -9,7 +9,17 @@ const http = require('http');
 const { URL } = require('url');
 
 // Global cache for store configs: Map<hostname, { hostname, origin, keyString, lastDiscovered }>
+// Bounded with FIFO eviction to prevent memory exhaustion (DoS)
+const MAX_STORE_CACHE_SIZE = 500;
 const storeCache = new Map();
+
+function setStoreCache(hostname, config) {
+    if (storeCache.size >= MAX_STORE_CACHE_SIZE) {
+        const oldestKey = storeCache.keys().next().value;
+        storeCache.delete(oldestKey);
+    }
+    storeCache.set(hostname, config);
+}
 
 // Default fallback key (used widely across Cartpe/Selloship v4)
 const DEFAULT_KEY_STRING = 'a3fb7a9f4c8e1d0c5b2a6f9e7d4c8b0a1ffb9c411223344556677889900aabbccddeeffe2d';
@@ -31,7 +41,8 @@ function fetchText(targetUrl) {
     return new Promise((resolve, reject) => {
         const client = targetUrl.startsWith('https') ? https : http;
         const req = client.get(targetUrl, {
-            headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }
+            headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+            timeout: 8000
         }, (res) => {
             if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
                 const nextUrl = new URL(res.headers.location, targetUrl).toString();
@@ -40,6 +51,9 @@ function fetchText(targetUrl) {
             let data = '';
             res.on('data', chunk => data += chunk);
             res.on('end', () => resolve(data));
+        });
+        req.on('timeout', () => {
+            req.destroy(new Error(`Timeout fetching ${targetUrl}`));
         });
         req.on('error', reject);
     });
@@ -96,7 +110,7 @@ async function getStoreConfig(storeUrl) {
             lastDiscovered: Date.now()
         };
 
-        storeCache.set(hostname, config);
+        setStoreCache(hostname, config);
         return config;
 
     } catch (err) {
@@ -107,7 +121,7 @@ async function getStoreConfig(storeUrl) {
             keyString: DEFAULT_KEY_STRING,
             lastDiscovered: Date.now()
         };
-        storeCache.set(hostname, fallbackConfig);
+        setStoreCache(hostname, fallbackConfig);
         return fallbackConfig;
     }
 }
@@ -236,7 +250,8 @@ async function dynamicApiRequest(storeUrl, endpoint, payload = {}, isMultipart =
             port: 443,
             path: `/api/${endpoint.replace(/^\//, '')}`,
             method: 'POST',
-            headers
+            headers,
+            timeout: 15000
         }, (res) => {
             let resBody = '';
             const setCookies = parseSetCookieHeaders(res.headers['set-cookie']);
@@ -258,6 +273,9 @@ async function dynamicApiRequest(storeUrl, endpoint, payload = {}, isMultipart =
             });
         });
 
+        req.on('timeout', () => {
+            req.destroy(new Error(`Dynamic API request timeout after 15s to ${storeConfig.hostname}/api/${endpoint}`));
+        });
         req.on('error', reject);
         req.write(bodyBuffer);
         req.end();

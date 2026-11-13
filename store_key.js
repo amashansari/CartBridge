@@ -30,9 +30,14 @@ function isMasterKeyConfigured() {
 
 function getMasterKeyBuffer() {
     const configured = isMasterKeyConfigured();
-    if (!configured && !warnedFallback) {
-        warnedFallback = true;
-        console.warn('[SECURITY WARNING] MASTER_KEY env var is not set; using dev fallback key. Set MASTER_KEY in Render Environment Variables!');
+    if (!configured) {
+        if (process.env.NODE_ENV === 'production') {
+            throw new Error('[CRITICAL SECURITY ERROR] MASTER_KEY environment variable is required in production! Process halted.');
+        }
+        if (!warnedFallback) {
+            warnedFallback = true;
+            console.warn('[SECURITY WARNING] MASTER_KEY env var is not set; using dev fallback key. Set MASTER_KEY in Render Environment Variables!');
+        }
     }
     const secret = configured ? String(process.env.MASTER_KEY).trim() : DEV_FALLBACK_SECRET;
     return crypto.createHash('sha256').update(secret).digest();
@@ -51,7 +56,7 @@ function sealToken(prefix, payloadObj) {
 
 function unsealToken(tokenStr, prefix, label = 'token') {
     if (!tokenStr || typeof tokenStr !== 'string' || !tokenStr.startsWith(prefix)) {
-        throw new HttpError(400, `Invalid or missing ${label}`);
+        throw new HttpError(401, `Invalid or missing ${label}. Please reconnect or log in again.`);
     }
     try {
         const rawBase64 = tokenStr.slice(prefix.length);
@@ -74,7 +79,39 @@ function unsealToken(tokenStr, prefix, label = 'token') {
 }
 
 /**
+ * Checks if a hostname belongs to private, loopback, or cloud metadata IP ranges (Anti-SSRF).
+ */
+function isDisallowedHost(hostname) {
+    if (!hostname) return true;
+    const lower = hostname.toLowerCase();
+    if (lower === 'localhost' || lower === '0.0.0.0' || lower === '::1') return true;
+
+    // Cloud metadata & link-local
+    if (lower === '169.254.169.254' || lower.startsWith('169.254.')) return true;
+
+    // IPv4 private & loopback ranges
+    const ipv4Match = lower.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (ipv4Match) {
+        const octets = ipv4Match.slice(1).map(Number);
+        if (octets.some(o => o < 0 || o > 255)) return true;
+        // 127.0.0.0/8 (Loopback)
+        if (octets[0] === 127) return true;
+        // 10.0.0.0/8
+        if (octets[0] === 10) return true;
+        // 172.16.0.0/12 (172.16.0.0 - 172.31.255.255)
+        if (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) return true;
+        // 192.168.0.0/16
+        if (octets[0] === 192 && octets[1] === 168) return true;
+        // 0.0.0.0/8
+        if (octets[0] === 0) return true;
+    }
+
+    return false;
+}
+
+/**
  * Normalizes a Cartpe/Shoegasm source store URL to its origin.
+ * Protects against SSRF, internal network scanning, and unencrypted HTTP transport.
  */
 function normalizeUrl(input) {
     if (!input || !String(input).trim()) return '';
@@ -88,9 +125,23 @@ function normalizeUrl(input) {
     } catch {
         throw new HttpError(400, 'Invalid Source Store URL. Example: https://shoegasm.in');
     }
+
+    const isTestEnv = process.env.NODE_ENV === 'test' || process.env.ALLOW_INSECURE_HTTP === '1';
+
+    // Enforce HTTPS in production
+    if (!isTestEnv && parsed.protocol !== 'https:') {
+        throw new HttpError(400, 'Insecure Source Store URL. HTTPS is required. Example: https://shoegasm.in');
+    }
+
     if (!parsed.hostname || !parsed.hostname.includes('.')) {
         throw new HttpError(400, 'Invalid Source Store URL domain. Example: https://shoegasm.in');
     }
+
+    // Block SSRF / private IP / cloud metadata probing
+    if (!isTestEnv && isDisallowedHost(parsed.hostname)) {
+        throw new HttpError(400, 'Forbidden Source Store URL. Internal, private, or metadata IP ranges are blocked.');
+    }
+
     return parsed.origin;
 }
 

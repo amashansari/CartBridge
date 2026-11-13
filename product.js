@@ -4,6 +4,7 @@
  */
 
 const { dynamicApiRequest, CDN } = require('./client');
+const { normalizeUrl } = require('./store_key');
 const { URL } = require('url');
 
 /**
@@ -41,7 +42,7 @@ function parseProductTarget(slugOrUrl, defaultStoreUrl = 'https://shoegasm.in') 
  */
 async function getProductDetail(slugOrUrl, customStoreUrl = null) {
     const { storeUrl: parsedStoreUrl, slug } = parseProductTarget(slugOrUrl, customStoreUrl || 'https://shoegasm.in');
-    const storeUrl = customStoreUrl || parsedStoreUrl;
+    const storeUrl = normalizeUrl(customStoreUrl || parsedStoreUrl);
 
     if (!slug) {
         throw new Error('A valid product slug or URL is required');

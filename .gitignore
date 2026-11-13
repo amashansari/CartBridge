@@ -1,6 +1,7 @@
 node_modules/
 .env
 .env.example
+PRODUCTION_READINESS_AUDIT.md
 sync_state.json
 *.log
 .DS_Store

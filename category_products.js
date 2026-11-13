@@ -7,7 +7,8 @@ const { dynamicApiRequest } = require('./client');
 const { getCategories } = require('./categories');
 const { normalizeProduct } = require('./home');
 
-// Cache categories per store domain
+// Cache categories per store domain with bounded size to prevent memory exhaustion (DoS)
+const MAX_CATEGORY_CACHE_SIZE = 500;
 const categoryCache = new Map();
 
 async function getCachedCategories(storeUrl) {
@@ -16,6 +17,10 @@ async function getCachedCategories(storeUrl) {
         return cached.data;
     }
     const data = await getCategories(storeUrl);
+    if (categoryCache.size >= MAX_CATEGORY_CACHE_SIZE) {
+        const oldestKey = categoryCache.keys().next().value;
+        categoryCache.delete(oldestKey);
+    }
     categoryCache.set(storeUrl, { data, time: Date.now() });
     return data;
 }
@@ -65,8 +70,9 @@ async function getProductsByCategory(storeUrl = 'https://shoegasm.in', categoryS
 
     const response = await dynamicApiRequest(storeUrl, 'category-products', payload, true);
 
-    if (!response.data) {
-        throw new Error(`Failed to fetch category products (HTTP ${response.status})`);
+    if (!response.data || response.status >= 400 || response.data?.status === false || response.error) {
+        const msg = response.data?.message || response.error || `Failed to fetch category products (HTTP ${response.status})`;
+        throw new Error(msg);
     }
 
     const rawList = response.data.data || [];

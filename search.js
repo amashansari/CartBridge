@@ -44,8 +44,9 @@ async function searchProducts(storeUrl = 'https://shoegasm.in', query = '', opti
 
     const response = await dynamicApiRequest(storeUrl, 'category-products', payload, true);
 
-    if (!response.data) {
-        throw new Error(`Failed to search products (HTTP ${response.status})`);
+    if (!response.data || response.status >= 400 || response.data?.status === false || response.error) {
+        const msg = response.data?.message || response.error || `Failed to search products (HTTP ${response.status})`;
+        throw new Error(msg);
     }
 
     const rawList = response.data.data || [];
