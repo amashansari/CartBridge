@@ -3226,21 +3226,44 @@
         });
       });
 
-      const sizes = p.sizes || [];
+      const rawSizes = (p.sizes && p.sizes.length) ? p.sizes : (p.variants && p.variants.length ? p.variants : []);
+      const sizes = rawSizes.map(s => ({
+        size_id: s.size_id || s.id,
+        size_name: s.size_name || s.name || s.title || s.option1 || s.size,
+        price: s.price,
+        compare_at_price: s.compare_at_price,
+        stock: s.stock !== undefined ? s.stock : (s.available !== undefined ? s.available : true)
+      })).filter(s => s.size_name && s.size_name !== 'Default Title');
+
+      state.activeProductSizes = sizes;
+      state.selectedSizeName = '';
+
       if (sizes.length === 0) {
         state.selectedSizeId = 0;
+        state.selectedSizeName = '';
         els.modalSizes.innerHTML = "<span style='font-size:13px; color:var(--cb-color-muted);'>Standard Size</span>";
         els.modalAtc.disabled = false;
       } else {
         els.modalSizes.innerHTML = sizes.map(s => `
-          <button type="button" class="cb-size-choice-btn" data-size-id="${s.size_id}" ${s.stock ? "" : "disabled"}>
-            ${esc(s.size_name || s.size)}
+          <button type="button" class="cb-size-choice-btn" data-size-id="${s.size_id}" data-size-name="${esc(s.size_name)}" ${s.stock ? "" : "disabled"}>
+            ${esc(s.size_name)}
           </button>
         `).join("");
 
         els.modalSizes.querySelectorAll(".cb-size-choice-btn:not([disabled])").forEach(btn => {
           btn.addEventListener("click", () => {
-            state.selectedSizeId = parseInt(btn.dataset.sizeId, 10);
+            const sid = parseInt(btn.dataset.sizeId, 10);
+            state.selectedSizeId = sid;
+            state.selectedSizeName = btn.dataset.sizeName || '';
+            const selObj = sizes.find(s => s.size_id == sid);
+            if (selObj && selObj.price) {
+              els.modalPrice.textContent = `${CURRENCY}${selObj.price}`;
+              if (selObj.compare_at_price && selObj.compare_at_price > selObj.price) {
+                els.modalOldPrice.textContent = `${CURRENCY}${selObj.compare_at_price}`;
+                const disc = Math.round(((selObj.compare_at_price - selObj.price) / selObj.compare_at_price) * 100);
+                els.modalDiscount.textContent = disc > 0 ? `${disc}% OFF` : "";
+              }
+            }
             els.modalSizes.querySelectorAll(".cb-size-choice-btn").forEach(b => b.classList.remove("selected"));
             btn.classList.add("selected");
             els.modalAtc.disabled = false;
@@ -3256,7 +3279,8 @@
 
   async function handleAddToCart() {
     if (!state.activeProduct) return;
-    if (state.activeProduct.sizes && state.activeProduct.sizes.length && !state.selectedSizeId) {
+    const sizes = state.activeProductSizes || [];
+    if (sizes.length > 0 && !state.selectedSizeId) {
       els.modalMsg.textContent = "Please select a size first.";
       return;
     }
@@ -3269,6 +3293,7 @@
         product_id: state.activeProduct.id,
         slug: state.activeProduct.slug,
         size_id: state.selectedSizeId || 0,
+        size_name: state.selectedSizeName || '',
         quantity: state.modalQty || 1
       };
       const res = await apiPost("/api/cart/add", payload);
@@ -3815,9 +3840,9 @@
       "id": "page_mode",
       "label": "Page Display Mode",
       "options": [
-        { "value": "auto", "label": "Auto-Detect (Home = Showcase | /collections/all = Full Catalog)" },
-        { "value": "home", "label": "Force Home View (Category Showcase + Latest 8 Drops)" },
-        { "value": "catalog", "label": "Force Catalog View (Full Filter Column & Product Grid)" }
+        { "value": "auto", "label": "Auto-Detect (Home vs Collections)" },
+        { "value": "home", "label": "Home View (Categories + Latest 8)" },
+        { "value": "catalog", "label": "Catalog View (Full Catalog & Filters)" }
       ],
       "default": "auto",
       "info": "Auto-detect shows Category Showcase & Latest 8 Drops on the homepage, and the complete filtered catalog on /collections/all"
@@ -4344,7 +4369,7 @@
     {
       "type": "text",
       "id": "store_key",
-      "label": "CartBridge Store Key (Optional - Multi-Store Checkout)",
+      "label": "CartBridge Store Key (Multi-Store)",
       "info": "Generate safely at your Render /setup URL so Checkout & Orders never expose your Shopify token."
     },
     {

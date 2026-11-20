@@ -117,6 +117,25 @@ async function getProductDetail(slugOrUrl, customStoreUrl = null) {
         gallery_images: galleryImages,
         video_url: videoUrl,
         options: sizeNames.length > 0 ? [{ name: 'Size', values: sizeNames }] : [],
+        sizes: rawSizes.map(s => {
+            const sBase = Number(s.price);
+            const vPrice = sBase > 0 ? sBase + margin : basicPrice;
+            const sOldBase = Number(s.oldPrice);
+            const vOldPrice = sOldBase > 0 ? sOldBase + margin : oldPrice;
+            const vQty = Number(s.qty) || 0;
+            return {
+                size_id: s.sizeId,
+                id: s.sizeId,
+                size_name: s.sizeName,
+                name: s.sizeName,
+                size: s.sizeName,
+                price: vPrice,
+                compare_at_price: vOldPrice,
+                stock: vQty > 0 || Number(raw.stock) > 0,
+                available: vQty > 0 || Number(raw.stock) > 0,
+                qty: vQty
+            };
+        }),
         variants: variants.length > 0 ? variants : [
             {
                 id: raw.id,
