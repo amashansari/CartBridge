@@ -271,13 +271,16 @@ async function getCart(session) {
         const qty = Number(item.qty) || 1;
         const price = Number(item.price) || 0;
         return {
+            id: item.cart_id,
             cart_id: item.cart_id,
             product_id: item.product_id || item.productId || item.id,
             product_slug: item.product_slug || item.slug || '',
             product_name: item.product_name || item.productName || 'Item',
+            name: item.product_name || item.productName || 'Item',
             size_id: item.size_id || item.sizeId || 0,
             size_name: item.size_name || item.sizeName || '',
             qty,
+            quantity: qty,
             price,
             line_total: Number((price * qty).toFixed(2)),
             is_stock: item.is_stock !== undefined ? Boolean(item.is_stock) : true,

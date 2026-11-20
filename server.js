@@ -456,7 +456,9 @@ const server = http.createServer(async (req, res) => {
 
         if (pathname === '/api/cart/update' && req.method === 'POST') {
             const { session } = resolveShopperAndMerchant(req, query, body);
-            const result = await updateCartQty(session, { cart_id: body.cart_id, qty: body.qty });
+            const cartId = body.cart_id || body.id;
+            const quantity = body.qty || body.quantity || 1;
+            const result = await updateCartQty(session, { cart_id: cartId, qty: quantity });
             return sendJson(res, 200, {
                 status: 'success',
                 message: result.message,
@@ -469,7 +471,8 @@ const server = http.createServer(async (req, res) => {
 
         if (pathname === '/api/cart/remove' && req.method === 'POST') {
             const { session } = resolveShopperAndMerchant(req, query, body);
-            const result = await removeCartItem(session, { cart_id: body.cart_id });
+            const cartId = body.cart_id || body.id || body.add_to_cart_id;
+            const result = await removeCartItem(session, { cart_id: cartId });
             return sendJson(res, 200, {
                 status: 'success',
                 message: result.message,
