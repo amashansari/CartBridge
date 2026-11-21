@@ -66,18 +66,11 @@ function resolveOrderImageUrl(img) {
 function buildSessionContext({ sessionToken = '', storeUrl = '' } = {}) {
     if (sessionToken) {
         const decoded = decodeSessionToken(sessionToken);
-        if (storeUrl) {
-            const requestedOrigin = normalizeUrl(storeUrl);
-            if (decoded.storeUrl !== requestedOrigin) {
-                // Prevent cross-store session token reuse
-                return {
-                    storeUrl: requestedOrigin,
-                    token: '',
-                    user: null,
-                    cookies: {},
-                    isAuthenticated: false
-                };
-            }
+        if (decoded && decoded.isAuthenticated) {
+            return {
+                ...decoded,
+                storeUrl: decoded.storeUrl || normalizeUrl(storeUrl || 'https://shoegasm.in')
+            };
         }
         return decoded;
     }

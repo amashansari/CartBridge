@@ -249,11 +249,15 @@ function resolveMerchantConfig({ storeKey = '', sourceUrl = '', query = {}, head
  */
 function compactUser(user) {
     if (!user || typeof user !== 'object') return null;
+    const phone = user.mobile_no || user.mobile || user.phone || '';
+    const name = [user.first_name, user.last_name].filter(Boolean).join(' ').trim() || user.name || '';
     return {
         user_id: user.user_id || user.id || null,
         first_name: user.first_name || '',
         last_name: user.last_name || '',
-        mobile_no: user.mobile_no || user.mobile || '',
+        name,
+        mobile_no: phone,
+        phone: phone,
         email: user.email || ''
     };
 }
@@ -277,12 +281,15 @@ function createSessionToken({ storeUrl, token = '', user = null, cookies = {} })
  */
 function decodeSessionToken(sessionToken) {
     const parsed = unsealToken(sessionToken, SESSION_PREFIX, 'shopper session');
+    const u = parsed.u || null;
+    const hasToken = Boolean(parsed.t && String(parsed.t).trim());
+    const hasUser = Boolean(u && (u.user_id || u.id || u.mobile_no || u.phone));
     return {
         storeUrl: parsed.s,
         token: parsed.t || '',
-        user: parsed.u || null,
+        user: u,
         cookies: parsed.c && typeof parsed.c === 'object' ? parsed.c : {},
-        isAuthenticated: Boolean(parsed.t && parsed.u?.user_id)
+        isAuthenticated: Boolean(hasToken || hasUser)
     };
 }
 

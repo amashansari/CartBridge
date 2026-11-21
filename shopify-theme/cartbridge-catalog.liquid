@@ -2347,7 +2347,7 @@
 
   try {
     const rawUser = localStorage.getItem(USER_STORAGE_KEY);
-    if (rawUser) state.user = JSON.parse(rawUser);
+    if (rawUser) state.user = normalizeUser(JSON.parse(rawUser));
   } catch {}
 
   const root = document.getElementById("cb-catalog-" + SECTION_ID);
@@ -2592,9 +2592,26 @@
     return `${API_BASE}${path}${params.length ? sep + params.join("&") : ""}`;
   }
 
+  function normalizeUser(u) {
+    if (!u || typeof u !== "object") return null;
+    const phone = String(u.phone || u.mobile_no || u.mobile || "").trim();
+    const name = [u.first_name, u.last_name].filter(Boolean).join(" ").trim() || u.name || "";
+    return {
+      ...u,
+      phone,
+      mobile_no: phone,
+      name,
+      first_name: u.first_name || (name ? name.split(" ")[0] : ""),
+      last_name: u.last_name || (name ? name.split(" ").slice(1).join(" ") : "")
+    };
+  }
+
   async function apiRequest(path, method = "GET", bodyObj = null) {
     const headers = { "Accept": "application/json" };
-    if (state.sessionToken) headers["X-CB-Session"] = state.sessionToken;
+    if (state.sessionToken) {
+      headers["X-CB-Session"] = state.sessionToken;
+      headers["Authorization"] = "Bearer " + state.sessionToken;
+    }
     if (STORE_KEY) headers["X-CB-Store-Key"] = STORE_KEY;
 
     const opts = { method, headers };
@@ -2602,6 +2619,7 @@
       headers["Content-Type"] = "application/json";
       opts.body = JSON.stringify({
         ...(bodyObj || {}),
+        ...(state.sessionToken ? { session: state.sessionToken } : {}),
         ...(STORE_KEY ? { store_key: STORE_KEY } : { url: SOURCE_URL })
       });
     }
@@ -2610,7 +2628,7 @@
     const json = await res.json();
     if (json?.data?.session_token && !path.includes("/api/auth/me")) {
       if (json.data.session_token !== state.sessionToken) {
-        saveAuthSession(json.data.session_token, null, false);
+        saveAuthSession(json.data.session_token, json.data.user || null, false);
       }
     }
     if (!res.ok || json.status !== "success") {
@@ -2630,8 +2648,9 @@
     state.sessionToken = token;
     localStorage.setItem(SESSION_STORAGE_KEY, token);
     if (user) {
-      state.user = user;
-      localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(user));
+      const normalized = normalizeUser(user);
+      state.user = normalized;
+      localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(normalized));
     }
     renderTopBar();
     if (fetchProfile && isNew) {
@@ -2650,8 +2669,10 @@
   }
 
   function renderTopBar() {
-    if (state.user && (state.user.name || state.user.phone)) {
-      els.greeting.textContent = state.user.name ? `Hello, ${state.user.name}` : `Shopper ${state.user.phone}`;
+    const phone = state.user?.phone || state.user?.mobile_no || "";
+    const name = state.user?.name || [state.user?.first_name, state.user?.last_name].filter(Boolean).join(" ").trim() || "";
+    if (state.sessionToken) {
+      els.greeting.textContent = name ? `Hello, ${name}` : (phone ? `Shopper ${phone}` : "Logged In");
       if (els.btnLogin) els.btnLogin.style.display = "none";
       if (els.btnOrders) els.btnOrders.style.display = "inline-flex";
       if (els.btnLogout) els.btnLogout.style.display = "inline-flex";
@@ -2670,8 +2691,9 @@
     try {
       const res = await apiGet("/api/auth/me");
       if (res?.data?.user) {
-        state.user = res.data.user;
-        localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(res.data.user));
+        const normalized = normalizeUser(res.data.user);
+        state.user = normalized;
+        localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(normalized));
         renderTopBar();
       }
       if (res?.data?.address) {
@@ -3438,7 +3460,7 @@
   // Checkout Execution
   async function handleCheckout() {
     // 1. If not authenticated, close cart and open login modal immediately
-    if (!state.sessionToken || !state.user?.phone) {
+    if (!state.sessionToken) {
       state.pendingCheckoutAfterLogin = true;
       openAuthModal("Please log in with your mobile number to complete checkout.");
       return;
@@ -3447,7 +3469,7 @@
     els.cartCheckout.disabled = true;
     els.cartMsg.textContent = "Connecting to Shopify Checkout...";
 
-    const fname = els.shipFname?.value?.trim() || "";
+    const fname = els.shipFname?.value?.trim() || state.user?.first_name || "";
     const pincode = els.shipPincode?.value?.trim() || "";
     const city = els.shipCity?.value?.trim() || "";
     const stateVal = els.shipState?.value?.trim() || "";
@@ -3462,17 +3484,17 @@
     try {
       const shippingAddress = {
         first_name: fname,
-        last_name: els.shipLname?.value?.trim() || "",
+        last_name: els.shipLname?.value?.trim() || state.user?.last_name || "",
         address1: addr1,
         city: city,
         province: stateVal,
         zip: pincode,
         country_code: "IN",
-        phone: state.user?.phone || ""
+        phone: state.user?.phone || state.user?.mobile_no || ""
       };
 
       const res = await apiPost("/api/checkout/shopify-draft", {
-        customer_email: els.shipEmail?.value?.trim() || "",
+        customer_email: els.shipEmail?.value?.trim() || state.user?.email || "",
         shipping_address: shippingAddress
       });
 
