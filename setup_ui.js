@@ -119,7 +119,7 @@ function renderSetupPage(defaultCallbackBase = '') {
 
       <label for="shopify_token">Shopify Admin API Access Token</label>
       <input id="shopify_token" type="password" placeholder="shpat_..." required />
-      <div class="hint">Required scopes: <code>write_draft_orders</code> and <code>read_orders</code> (optional: <code>write_orders</code> to tag synced orders).</div>
+      <div class="hint">Must start with <code>shpat_</code>. Found under <strong>API credentials &rarr; Admin API access token</strong> (click <em>Install app</em> to reveal). Do <strong>not</strong> enter the API Key or Client ID. Required scopes: <code>write_draft_orders</code> and <code>read_orders</code>.</div>
 
       <label for="webhook_secret">Shopify App Client / Webhook Secret</label>
       <input id="webhook_secret" type="password" placeholder="shpss_..." />
@@ -147,6 +147,11 @@ function renderSetupPage(defaultCallbackBase = '') {
       box.innerHTML = '';
 
       try {
+        const tokenVal = document.getElementById('shopify_token').value.trim();
+        if (!tokenVal.startsWith('shpat_')) {
+          throw new Error("Invalid token format: Shopify Admin API Access Tokens start with 'shpat_'. It looks like you entered the App API Key / Client ID instead. In Shopify Admin -> Settings -> Apps and sales channels -> Develop apps -> [Your App] -> API credentials, click 'Install app' to reveal your Admin API access token.");
+        }
+
         const res = await fetch('/api/setup/store-key', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

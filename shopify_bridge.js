@@ -524,7 +524,15 @@ async function verifyMerchantSetupAndGenerateKey({
         throw new HttpError(400, `Could not load catalog categories from ${config.source_url}. Verify this is a supported storefront.`);
     }
 
-    // 2. Verify Shopify shop + access scopes
+    // 2. Verify Shopify token format
+    if (!config.shopify_token || !config.shopify_token.startsWith('shpat_')) {
+        throw new HttpError(
+            400,
+            "Invalid Shopify token format. Shopify Admin API access tokens must start with 'shpat_'. It appears you pasted the App Client ID / API Key instead. In Shopify Admin -> Settings -> Apps and sales channels -> Develop apps -> [Your App] -> API credentials, click 'Install app' to generate and reveal your Admin API access token (starts with shpat_)."
+        );
+    }
+
+    // 3. Verify Shopify shop + access scopes
     const shopRes = await shopifyAdminRequest(config.shopify_store, config.shopify_token, 'GET', 'shop.json');
     const shop = shopRes.data?.shop || {};
 

@@ -2608,8 +2608,10 @@
 
     const res = await fetch(buildUrl(path), opts);
     const json = await res.json();
-    if (json?.data?.session_token) {
-      saveAuthSession(json.data.session_token);
+    if (json?.data?.session_token && !path.includes("/api/auth/me")) {
+      if (json.data.session_token !== state.sessionToken) {
+        saveAuthSession(json.data.session_token, null, false);
+      }
     }
     if (!res.ok || json.status !== "success") {
       const err = new Error(json.message || "Request failed");
@@ -2622,7 +2624,9 @@
   function apiGet(path) { return apiRequest(path, "GET"); }
   function apiPost(path, body) { return apiRequest(path, "POST", body); }
 
-  function saveAuthSession(token, user = null) {
+  function saveAuthSession(token, user = null, fetchProfile = true) {
+    if (!token) return;
+    const isNew = state.sessionToken !== token;
     state.sessionToken = token;
     localStorage.setItem(SESSION_STORAGE_KEY, token);
     if (user) {
@@ -2630,7 +2634,9 @@
       localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(user));
     }
     renderTopBar();
-    loadSavedProfile();
+    if (fetchProfile && isNew) {
+      loadSavedProfile();
+    }
   }
 
   function clearAuthSession() {
@@ -2657,8 +2663,10 @@
     }
   }
 
+  let isLoadingProfile = false;
   async function loadSavedProfile() {
-    if (!state.sessionToken) return;
+    if (!state.sessionToken || isLoadingProfile) return;
+    isLoadingProfile = true;
     try {
       const res = await apiGet("/api/auth/me");
       if (res?.data?.user) {
@@ -2671,6 +2679,9 @@
         populateAddressFields(res.data.address);
       }
     } catch {}
+    finally {
+      isLoadingProfile = false;
+    }
   }
 
   function populateAddressFields(addr) {
