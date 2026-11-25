@@ -15,53 +15,50 @@ const path = require('path');
 const crypto = require('crypto');
 const { URL } = require('url');
 
-// Environment configurations
+// Environment configurations (loads local .env if not already present in process.env)
+try {
+    const envPath = path.join(__dirname, '.env');
+    if (fs.existsSync(envPath)) {
+        const raw = fs.readFileSync(envPath, 'utf8');
+        for (const line of raw.split(/\r?\n/)) {
+            const trimmed = line.trim();
+            if (!trimmed || trimmed.startsWith('#')) continue;
+            const eqIdx = trimmed.indexOf('=');
+            if (eqIdx === -1) continue;
+            const key = trimmed.slice(0, eqIdx).trim();
+            const val = trimmed.slice(eqIdx + 1).trim().replace(/^["']|["']$/g, '');
+            if (process.env[key] === undefined) {
+                process.env[key] = val;
+            }
+        }
+    }
+} catch {
+    // Non-fatal
+}
+
 const SUPABASE_URL = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
 const SUPABASE_KEY = process.env.SUPABASE_KEY || '';
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'amash@gmail.com').toLowerCase().trim();
 const ADMIN_INITIAL_PASSWORD = process.env.ADMIN_INITIAL_PASSWORD || 'Amash@(#%(';
 
-// Local fallback database file
-const DATA_DIR = path.join(__dirname, 'data');
-const LOCAL_DB_PATH = path.join(DATA_DIR, 'local_db.json');
-
 // In-memory cache for store enabled/disabled status: domain -> { enabled: boolean, checkedAt: timestamp }
 const STATUS_CACHE_TTL_MS = 60 * 1000; // 60 seconds
 const storeStatusCache = new Map();
 
-// Local DB in-memory cache
-let localDbState = null;
+// Pure in-memory fallback (zero local disk files, persistence is handled by Supabase)
+let localDbState = {
+    admins: [],
+    users: [],
+    stores: [],
+    audit_logs: []
+};
 
 function ensureLocalDb() {
-    if (!fs.existsSync(DATA_DIR)) {
-        fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
-    if (!fs.existsSync(LOCAL_DB_PATH)) {
-        const initial = {
-            admins: [],
-            users: [],
-            stores: [],
-            audit_logs: []
-        };
-        fs.writeFileSync(LOCAL_DB_PATH, JSON.stringify(initial, null, 2), 'utf8');
-        localDbState = initial;
-    } else if (!localDbState) {
-        try {
-            localDbState = JSON.parse(fs.readFileSync(LOCAL_DB_PATH, 'utf8'));
-        } catch (e) {
-            localDbState = { admins: [], users: [], stores: [], audit_logs: [] };
-        }
-    }
     return localDbState;
 }
 
 function saveLocalDb() {
-    if (!localDbState) return;
-    try {
-        fs.writeFileSync(LOCAL_DB_PATH, JSON.stringify(localDbState, null, 2), 'utf8');
-    } catch (e) {
-        console.error('[LocalDB] Failed to persist state:', e.message);
-    }
+    // Zero disk write: persistence is on Supabase
 }
 
 /**
@@ -347,7 +344,7 @@ function invalidateStoreStatusCache(shopifyDomain) {
     }
 }
 
-async function listUsersAndStores({ search = '', status = 'all', page = 1, limit = 20 }) {
+async function listUsersAndStores({ search = '', status = 'all', page = 1, limit = 20 } = {}) {
     const offset = (Math.max(1, page) - 1) * limit;
     const cleanSearch = (search || '').toLowerCase().trim();
 
