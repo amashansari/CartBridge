@@ -182,6 +182,7 @@ function renderSetupPage(defaultCallbackBase = '') {
         box.innerHTML =
           '<strong>Connected to ' + escHtml(d.shopify_shop_name) + ' (' + escHtml(d.shopify_currency) + ')</strong>' +
           '<p>Source Catalog: ' + escHtml(d.source_store) + ' (' + escHtml(d.categories_found) + ' categories)</p>' +
+          '<p><strong>Domain Lock:</strong> 🔒 Token locked to <code>' + escHtml(d.shopify_domain || d.shopify_shop_name) + '</code> (valid only on this Shopify domain)</p>' +
           missingHtml +
           '<p><strong>Webhook status:</strong> ' + escHtml(d.webhook_status) + '</p>' +
           '<p><strong>Paste this Store Key into your Shopify Theme Section ("CartBridge Store Key"):</strong></p>' +

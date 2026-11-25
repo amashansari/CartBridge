@@ -6,6 +6,21 @@
 const { dynamicApiRequest, CDN } = require('./client');
 const { getCategories } = require('./categories');
 
+function normalizeSort(sort) {
+    if (!sort) return 'new';
+    const s = String(sort).toLowerCase().trim();
+    if (s === 'price_low' || s === 'price_low_high' || s === 'price_asc' || s === 'low_to_high' || s === 'price-ascending') {
+        return 'price_low';
+    }
+    if (s === 'price_high' || s === 'price_high_low' || s === 'price_desc' || s === 'high_to_low' || s === 'price-descending') {
+        return 'price_high';
+    }
+    if (s === 'featured' || s === 'popular' || s === 'manual') {
+        return 'featured';
+    }
+    return 'new';
+}
+
 function normalizeProduct(raw) {
     const margin = Number(raw.wpMarginAmount) || Number(raw.marginAmount) || 0;
     const basePrice = Number(raw.basicPrice) || 0;
@@ -20,6 +35,7 @@ function normalizeProduct(raw) {
         id: raw.id,
         name: raw.productName,
         slug: raw.siteSlug,
+        brand: raw.brand || raw.brandName || raw.brand_name || raw.vendor || null,
         price: basicPrice,
         base_price: basePrice,
         margin_amount: margin,
@@ -102,5 +118,6 @@ module.exports = {
     getStoreInfo,
     getFeaturedProducts,
     getNewArrivals,
-    normalizeProduct
+    normalizeProduct,
+    normalizeSort
 };

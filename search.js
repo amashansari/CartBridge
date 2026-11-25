@@ -4,7 +4,7 @@
  */
 
 const { dynamicApiRequest } = require('./client');
-const { normalizeProduct } = require('./home');
+const { normalizeProduct, normalizeSort } = require('./home');
 
 /**
  * Searches a brand's catalog by keyword.
@@ -25,7 +25,7 @@ async function searchProducts(storeUrl = 'https://shoegasm.in', query = '', opti
 
     const page = Math.max(1, parseInt(options.page, 10) || 1);
     const limit = Math.min(100, Math.max(1, parseInt(options.limit || options.per_page, 10) || 20));
-    const sort = options.sort || options.orderby || 'new';
+    const sort = normalizeSort(options.sort || options.orderby);
 
     const payload = {
         search_key: searchTerm,
@@ -40,6 +40,11 @@ async function searchProducts(storeUrl = 'https://shoegasm.in', query = '', opti
     }
     if (options.maxPrice !== undefined && options.maxPrice !== '') {
         payload.max_price = Number(options.maxPrice);
+    }
+    if (options.size || options.sizes || options.size_id) {
+        const sizeVal = options.size || options.sizes || options.size_id;
+        const sizes = Array.isArray(sizeVal) ? sizeVal : String(sizeVal).split(',').map(s => s.trim()).filter(Boolean);
+        if (sizes.length > 0) payload.size_id = sizes;
     }
 
     const response = await dynamicApiRequest(storeUrl, 'category-products', payload, true);

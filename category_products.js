@@ -5,7 +5,7 @@
 
 const { dynamicApiRequest } = require('./client');
 const { getCategories } = require('./categories');
-const { normalizeProduct } = require('./home');
+const { normalizeProduct, normalizeSort } = require('./home');
 
 // Cache categories per store domain with bounded size to prevent memory exhaustion (DoS)
 const MAX_CATEGORY_CACHE_SIZE = 500;
@@ -31,7 +31,7 @@ async function getCachedCategories(storeUrl) {
 async function getProductsByCategory(storeUrl = 'https://shoegasm.in', categorySlugOrId, options = {}) {
     const page = Math.max(1, parseInt(options.page, 10) || 1);
     const limit = Math.min(100, Math.max(1, parseInt(options.limit || options.per_page, 10) || 20));
-    const sort = options.sort || options.orderby || 'new';
+    const sort = normalizeSort(options.sort || options.orderby);
 
     const allCategories = await getCachedCategories(storeUrl);
 
@@ -64,8 +64,14 @@ async function getProductsByCategory(storeUrl = 'https://shoegasm.in', categoryS
     if (options.maxPrice !== undefined && options.maxPrice !== '') {
         payload.max_price = Number(options.maxPrice);
     }
-    if (options.search) {
-        payload.search_key = options.search;
+    const searchVal = (options.brand || options.search || options.q || options.query || options.search_key || '').trim();
+    if (searchVal) {
+        payload.search_key = searchVal;
+    }
+    if (options.size || options.sizes || options.size_id) {
+        const sizeVal = options.size || options.sizes || options.size_id;
+        const sizes = Array.isArray(sizeVal) ? sizeVal : String(sizeVal).split(',').map(s => s.trim()).filter(Boolean);
+        if (sizes.length > 0) payload.size_id = sizes;
     }
 
     const response = await dynamicApiRequest(storeUrl, 'category-products', payload, true);

@@ -39,7 +39,7 @@ const url = require('url');
 
 const { getCategories, getCategoryTree } = require('./categories');
 const { dynamicApiRequest } = require('./client');
-const { getHomePageData, getBanners, normalizeProduct } = require('./home');
+const { getHomePageData, getBanners, normalizeProduct, normalizeSort } = require('./home');
 const { getProductDetail } = require('./product');
 const { getProductsByCategory } = require('./category_products');
 const { searchProducts } = require('./search');
@@ -76,7 +76,7 @@ const HOST = '0.0.0.0';
 const CORS_HEADERS = {
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Store-URL, X-CB-Session, X-CB-Store-Key'
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Store-URL, X-CB-Session, X-CB-Store-Key, X-Shopify-Domain'
 };
 
 const SECURITY_HEADERS = {
@@ -289,11 +289,21 @@ const server = http.createServer(async (req, res) => {
 
             const page = Math.max(1, parseInt(query.page, 10) || 1);
             const limit = Math.min(100, Math.max(1, parseInt(query.limit || query.per_page, 10) || 20));
-            const sort = query.sort || query.orderby || 'new';
+            const sort = normalizeSort(query.sort || query.orderby);
 
             const payload = { page, per_page: limit, orderby: sort, with_count: 1 };
             if (query.minPrice !== undefined && query.minPrice !== '') payload.min_price = Number(query.minPrice);
             if (query.maxPrice !== undefined && query.maxPrice !== '') payload.max_price = Number(query.maxPrice);
+
+            const searchTerm = (query.brand || query.search || query.search_key || '').trim();
+            if (searchTerm) {
+                payload.search_key = searchTerm;
+            }
+            if (query.size || query.sizes || query.size_id) {
+                const sizeVal = query.size || query.sizes || query.size_id;
+                const sizes = Array.isArray(sizeVal) ? sizeVal : String(sizeVal).split(',').map(s => s.trim()).filter(Boolean);
+                if (sizes.length > 0) payload.size_id = sizes;
+            }
 
             const response = await dynamicApiRequest(storeUrl, 'category-products', payload, true);
             if (response.status >= 400 || response.data?.status === false || response.error) {

@@ -582,9 +582,19 @@ async function verifyMerchantSetupAndGenerateKey({
         webhookStatus = 'needs_webhook_secret';
     }
 
+    const canonicalShop = shop.myshopify_domain || config.shopify_store;
+    const finalStoreKey = (canonicalShop !== config.shopify_store)
+        ? createStoreKey({
+            source_url: config.source_url,
+            shopify_store: canonicalShop,
+            shopify_token: config.shopify_token,
+            webhook_secret: config.webhook_secret
+        })
+        : cleanStoreKey;
+
     return {
         success: true,
-        store_key: cleanStoreKey,
+        store_key: finalStoreKey,
         source_store: config.source_url,
         categories_found: cats.length,
         shopify_shop_name: shop.name || config.shopify_store,

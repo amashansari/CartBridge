@@ -59,7 +59,18 @@ function unsealToken(tokenStr, prefix, label = 'token') {
         throw new HttpError(401, `Invalid or missing ${label}. Please reconnect or log in again.`);
     }
     try {
-        const rawBase64 = tokenStr.slice(prefix.length);
+        let rawBase64 = tokenStr.slice(prefix.length);
+        let embeddedDomain = null;
+
+        // If store_key has embedded shop prefix e.g. shop_<domain>~<packed>
+        if (prefix === KEY_PREFIX && rawBase64.startsWith('shop_')) {
+            const sepIdx = rawBase64.indexOf('~');
+            if (sepIdx > 0) {
+                embeddedDomain = rawBase64.slice(5, sepIdx).toLowerCase().trim();
+                rawBase64 = rawBase64.slice(sepIdx + 1);
+            }
+        }
+
         const packed = Buffer.from(rawBase64, 'base64url');
         if (packed.length < 29) {
             throw new Error(`Malformed ${label}`);
@@ -72,8 +83,19 @@ function unsealToken(tokenStr, prefix, label = 'token') {
         const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
         decipher.setAuthTag(authTag);
         const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
-        return JSON.parse(decrypted);
-    } catch {
+        const parsed = JSON.parse(decrypted);
+
+        // Anti-tamper verification: if domain was in token string, it MUST match decrypted d
+        if (embeddedDomain && parsed.d) {
+            const authClean = parsed.d.toLowerCase().trim();
+            if (embeddedDomain !== authClean) {
+                throw new HttpError(403, 'You are using someone else token', { code: 'INVALID_TOKEN_DOMAIN' });
+            }
+        }
+
+        return parsed;
+    } catch (err) {
+        if (err instanceof HttpError) throw err;
         throw new HttpError(401, `Invalid, expired, or tampered ${label}. Please reconnect or log in again.`);
     }
 }
@@ -194,7 +216,15 @@ function createStoreKey(config) {
         payload.w = cleanWebhookSecret;
     }
 
-    return sealToken(KEY_PREFIX, payload);
+    const json = JSON.stringify(payload);
+    const key = getMasterKeyBuffer();
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const encrypted = Buffer.concat([cipher.update(json, 'utf8'), cipher.final()]);
+    const authTag = cipher.getAuthTag();
+    const packed = Buffer.concat([iv, authTag, encrypted]).toString('base64url');
+
+    return `${KEY_PREFIX}shop_${cleanShop}~${packed}`;
 }
 
 /**
@@ -216,15 +246,49 @@ function decodeStoreKey(storeKey) {
 /**
  * Extracts store_key from query, headers, or body, falling back to server env vars when absent.
  */
-function resolveMerchantConfig({ storeKey = '', sourceUrl = '', query = {}, headers = {}, body = {} } = {}) {
+function resolveMerchantConfig({ storeKey = '', sourceUrl = '', query = {}, headers = {}, body = {}, callingDomain = '' } = {}) {
     const rawKey = String(
         storeKey || body.store_key || query.store_key || headers['x-cb-store-key'] || ''
     ).trim();
 
     if (rawKey) {
+        const decoded = decodeStoreKey(rawKey);
+
+        // Verify that the calling store matches the authorized shopify_store in this key
+        let candidate = callingDomain || headers['x-shopify-domain'] || headers['x-shopify-shop-domain'] || query.shop || body.shop || '';
+
+        if (!candidate && (headers['origin'] || headers['referer'])) {
+            try {
+                const u = new URL(headers['origin'] || headers['referer']);
+                candidate = u.hostname;
+            } catch {}
+        }
+
+        if (candidate && decoded.shopify_store) {
+            let cleanCandidate = '';
+            try {
+                cleanCandidate = normalizeShopifyDomain(candidate);
+            } catch {
+                cleanCandidate = String(candidate).replace(/^https?:\/\//, '').split('/')[0].split(':')[0].trim().toLowerCase();
+            }
+
+            const cleanAuth = normalizeShopifyDomain(decoded.shopify_store);
+            if (cleanCandidate && cleanAuth) {
+                const candHandle = cleanCandidate.replace(/\.myshopify\.com$/, '');
+                const authHandle = cleanAuth.replace(/\.myshopify\.com$/, '');
+                if (cleanCandidate !== cleanAuth && candHandle !== authHandle) {
+                    throw new HttpError(
+                        403,
+                        'You are using someone else token',
+                        { code: 'INVALID_TOKEN_DOMAIN', authorized_store: cleanAuth, calling_store: cleanCandidate }
+                    );
+                }
+            }
+        }
+
         return {
             store_key: rawKey,
-            ...decodeStoreKey(rawKey)
+            ...decoded
         };
     }
 
