@@ -7,9 +7,12 @@ const { dynamicApiRequest, CDN } = require('./client');
 
 /**
  * Fetches all product categories for a given store URL.
- * @param {string} [storeUrl='https://shoegasm.in']
+ * @param {string} storeUrl
  */
-async function getCategories(storeUrl = 'https://shoegasm.in') {
+async function getCategories(storeUrl) {
+    if (!storeUrl) {
+        throw new Error('Source store URL is required');
+    }
     const response = await dynamicApiRequest(storeUrl, 'all-category', {}, true);
 
     if (!response.data || !response.data.success) {
@@ -29,9 +32,12 @@ async function getCategories(storeUrl = 'https://shoegasm.in') {
 
 /**
  * Fetches the navigation hierarchy.
- * @param {string} [storeUrl='https://shoegasm.in']
+ * @param {string} storeUrl
  */
-async function getCategoryTree(storeUrl = 'https://shoegasm.in') {
+async function getCategoryTree(storeUrl) {
+    if (!storeUrl) {
+        throw new Error('Source store URL is required');
+    }
     const response = await dynamicApiRequest(storeUrl, 'header-menu-category', {}, true);
 
     if (!response.data || !response.data.status) {

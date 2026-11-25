@@ -112,7 +112,7 @@ function renderSetupPage(defaultCallbackBase = '') {
 
     <form id="setupForm">
       <label for="source_url">Source Store URL</label>
-      <input id="source_url" type="url" placeholder="https://shoegasm.in" required />
+      <input id="source_url" type="url" placeholder="https://supplier-store.com" required />
 
       <label for="shopify_store">Shopify Store Domain</label>
       <input id="shopify_store" type="text" placeholder="your-store.myshopify.com" required />

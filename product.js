@@ -10,7 +10,7 @@ const { URL } = require('url');
 /**
  * Extracts store URL and clean slug from either a raw slug or a full product URL.
  */
-function parseProductTarget(slugOrUrl, defaultStoreUrl = 'https://shoegasm.in') {
+function parseProductTarget(slugOrUrl, defaultStoreUrl = '') {
     if (!slugOrUrl) return { storeUrl: defaultStoreUrl, slug: '' };
 
     let input = slugOrUrl.trim();
@@ -41,8 +41,12 @@ function parseProductTarget(slugOrUrl, defaultStoreUrl = 'https://shoegasm.in') 
  * Fetches full product details by slug or full URL.
  */
 async function getProductDetail(slugOrUrl, customStoreUrl = null) {
-    const { storeUrl: parsedStoreUrl, slug } = parseProductTarget(slugOrUrl, customStoreUrl || 'https://shoegasm.in');
+    const { storeUrl: parsedStoreUrl, slug } = parseProductTarget(slugOrUrl, customStoreUrl || '');
     const storeUrl = normalizeUrl(customStoreUrl || parsedStoreUrl);
+
+    if (!storeUrl) {
+        throw new Error('Source store URL is required to fetch product details');
+    }
 
     if (!slug) {
         throw new Error('A valid product slug or URL is required');

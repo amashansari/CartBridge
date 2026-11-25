@@ -3,7 +3,7 @@
  *
  * Handles live OTP login, cart actions, saved addresses, past orders,
  * and extensible order placement (COD now, Prepaid-ready architecture)
- * against ANY Cartpe/Shoegasm target store URL without storing data locally.
+ * against ANY target source catalog store URL without storing data locally.
  */
 
 const https = require('https');
@@ -69,14 +69,14 @@ function buildSessionContext({ sessionToken = '', storeUrl = '' } = {}) {
         if (decoded && decoded.isAuthenticated) {
             return {
                 ...decoded,
-                storeUrl: decoded.storeUrl || normalizeUrl(storeUrl || 'https://shoegasm.in')
+                storeUrl: decoded.storeUrl || normalizeUrl(storeUrl || '')
             };
         }
         return decoded;
     }
 
     return {
-        storeUrl: normalizeUrl(storeUrl || process.env.SOURCE_STORE_URL || 'https://shoegasm.in'),
+        storeUrl: normalizeUrl(storeUrl || process.env.SOURCE_STORE_URL || ''),
         token: '',
         user: null,
         cookies: {},
@@ -637,8 +637,8 @@ async function normalizeShippingAddress(session, rawAddr = {}) {
 }
 
 /**
- * Ensures the logged-in shopper's Shoegasm cart contains the expected items.
- * Protects Shopify -> Shoegasm webhook relays if the source cart cookie rotated.
+ * Ensures the logged-in shopper's source catalog cart contains the expected items.
+ * Protects Shopify -> Source Store webhook relays if the source cart cookie rotated.
  */
 async function ensureSourceCartItems(session, expectedItems = []) {
     let current = await getCart(session);
@@ -680,7 +680,7 @@ async function initiatePrepaidSourceOrder(/* session, payload */) {
 }
 
 /**
- * Places an order on the source store (Shoegasm / Cartpe) for the authenticated shopper.
+ * Places an order on the source store for the authenticated shopper.
  * Extensible strategy for `cod` (live) and `prepaid` / `semi_cod` (Phase 2).
  */
 async function placeSourceOrder(session, { shippingAddress, paymentMode = 'cod', expectedItems = [], coupon = {} }) {

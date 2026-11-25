@@ -69,6 +69,9 @@ const {
     verifyMerchantSetupAndGenerateKey
 } = require('./shopify_bridge');
 const { renderSetupPage } = require('./setup_ui');
+const db = require('./db');
+const auth = require('./auth');
+const { renderAdminLoginPage, renderAdminDashboardPage } = require('./admin_ui');
 
 const PORT = process.env.PORT || 3000;
 const HOST = '0.0.0.0';
@@ -159,35 +162,77 @@ function readRawBody(req, maxBytes = 2 * 1024 * 1024) {
     });
 }
 
-function parseJsonBuffer(rawBuf) {
+function parseRequestBody(req, rawBuf) {
+    const contentType = req.headers['content-type'] || '';
     const str = rawBuf.toString('utf8').trim();
     if (!str) return {};
+    if (contentType.includes('application/x-www-form-urlencoded')) {
+        const params = new URLSearchParams(str);
+        const obj = {};
+        for (const [key, value] of params.entries()) {
+            obj[key] = value;
+        }
+        return obj;
+    }
     try {
         return JSON.parse(str);
     } catch {
-        throw new HttpError(400, 'Invalid JSON payload');
+        throw new HttpError(400, 'Invalid JSON or form payload');
     }
 }
 
 /**
  * Resolves source store URL from query, store_key, body, header, or default.
+ * Enforces store active/disabled status.
  */
-function resolveStoreUrl(req, query, body = {}) {
+async function resolveStoreUrl(req, query, body = {}) {
     const merchant = resolveMerchantConfig({ query, headers: req.headers, body });
+    const targetDomain = merchant.shopify_store || query.shop || req.headers['x-shopify-domain'] || req.headers['x-shopify-shop-domain'] || '';
+    if (targetDomain) {
+        const active = await db.isStoreEnabled(targetDomain);
+        if (!active) {
+            throw new HttpError(403, 'This store has been suspended or disabled by the administrator. Please contact support.', { code: 'STORE_DISABLED' });
+        }
+    }
     return merchant.source_url;
 }
 
 /**
  * Resolves both merchant config (for Shopify Draft Orders) and shopper session context.
+ * Enforces store active/disabled status.
  */
-function resolveShopperAndMerchant(req, query, body = {}) {
+async function resolveShopperAndMerchant(req, query, body = {}) {
     const merchant = resolveMerchantConfig({ query, headers: req.headers, body });
+    const targetDomain = merchant.shopify_store || query.shop || req.headers['x-shopify-domain'] || req.headers['x-shopify-shop-domain'] || '';
+    if (targetDomain) {
+        const active = await db.isStoreEnabled(targetDomain);
+        if (!active) {
+            throw new HttpError(403, 'This store has been suspended or disabled by the administrator. Please contact support.', { code: 'STORE_DISABLED' });
+        }
+    }
     const rawSession = extractRawSessionToken(req, body, query);
     const session = buildSessionContext({
         sessionToken: rawSession,
         storeUrl: merchant.source_url
     });
     return { merchant, session };
+}
+
+/**
+ * Validates admin authentication from HttpOnly session cookie or Authorization header.
+ * Redirects web visitors to /admin/login, or returns 401 for API requests.
+ */
+function requireAdmin(req, res) {
+    const admin = auth.getAdminFromRequest(req);
+    if (!admin) {
+        if (req.url.startsWith('/api/')) {
+            throw new HttpError(401, 'Admin authorization required');
+        }
+        res.writeHead(302, { Location: `/admin/login?redirect=${encodeURIComponent(req.url)}` });
+        res.end();
+        return null;
+    }
+    return admin;
 }
 
 const server = http.createServer(async (req, res) => {
@@ -211,26 +256,203 @@ const server = http.createServer(async (req, res) => {
         }
 
         const rawBody = req.method === 'POST' ? await readRawBody(req) : Buffer.alloc(0);
-        const body = req.method === 'POST' ? parseJsonBuffer(rawBody) : {};
-        const storeUrl = resolveStoreUrl(req, query, body);
+        const body = req.method === 'POST' ? parseRequestBody(req, rawBody) : {};
 
-        console.log(`[${new Date().toISOString()}] ${req.method} ${pathname} (Store: ${storeUrl})`);
+        // Resolve storeUrl only for storefront catalog/product routes
+        let storeUrl = '';
+        const isStorefrontRoute = !pathname.startsWith('/admin') &&
+                                  !pathname.startsWith('/api/admin') &&
+                                  pathname !== '/health' &&
+                                  pathname !== '/setup' &&
+                                  pathname !== '/';
+        if (isStorefrontRoute) {
+            storeUrl = await resolveStoreUrl(req, query, body);
+        }
+
+        console.log(`[${new Date().toISOString()}] ${req.method} ${pathname}${storeUrl ? ` (Store: ${storeUrl})` : ''}`);
 
         // Health Check
         if (pathname === '/health' && req.method === 'GET') {
             return sendJson(res, 200, { status: 'healthy', uptime: process.uptime() });
         }
 
-        // Merchant Onboarding UI
-        if (pathname === '/setup' && req.method === 'GET') {
+        // ============================================================
+        // ADMIN AUTHENTICATION & DASHBOARD ROUTES
+        // ============================================================
+
+        // Admin Login Page
+        if (pathname === '/admin/login' && req.method === 'GET') {
+            const admin = auth.getAdminFromRequest(req);
+            if (admin) {
+                res.writeHead(302, { Location: '/admin' });
+                return res.end();
+            }
+            return sendHtml(res, 200, renderAdminLoginPage('', query.redirect || '/admin'));
+        }
+
+        // Admin Login Submission
+        if (pathname === '/admin/login' && req.method === 'POST') {
+            checkRateLimit(`admin_login_${getClientIp(req)}`, 10, 60000);
+            const email = (body.email || '').toLowerCase().trim();
+            const password = String(body.password || '');
+            const redirectTarget = body.redirect || query.redirect || '/admin';
+
+            const adminUser = await db.getAdminByEmail(email);
+            const isValid = adminUser && db.verifyPassword(password, adminUser.password_hash);
+
+            if (!isValid) {
+                await db.logAudit({
+                    admin_email: email,
+                    action: 'ADMIN_LOGIN_FAILED',
+                    target_type: 'admin',
+                    target_id: null,
+                    details: { reason: 'Invalid credentials' },
+                    ip_address: getClientIp(req)
+                });
+                const isJson = (req.headers['accept'] || '').includes('application/json');
+                if (isJson) {
+                    return sendJson(res, 401, { status: 'error', message: 'Invalid admin email or password' });
+                }
+                return sendHtml(res, 401, renderAdminLoginPage('Invalid email or password', redirectTarget));
+            }
+
+            const isHttps = req.headers['x-forwarded-proto'] === 'https' || req.connection?.encrypted;
+            const token = auth.sealAdminSession({ id: adminUser.id, email: adminUser.email, role: adminUser.role });
+            const cookie = auth.buildAdminSessionCookie(token, isHttps);
+
+            await db.logAudit({
+                admin_id: adminUser.id,
+                admin_email: adminUser.email,
+                action: 'ADMIN_LOGIN_SUCCESS',
+                target_type: 'admin',
+                target_id: adminUser.id,
+                details: { role: adminUser.role },
+                ip_address: getClientIp(req)
+            });
+
+            const isJson = (req.headers['accept'] || '').includes('application/json');
+            if (isJson) {
+                res.setHeader('Set-Cookie', cookie);
+                return sendJson(res, 200, { status: 'success', data: { redirect: redirectTarget } });
+            }
+            res.writeHead(302, {
+                'Set-Cookie': cookie,
+                'Location': redirectTarget
+            });
+            return res.end();
+        }
+
+        // Admin Logout
+        if (pathname === '/admin/logout' && req.method === 'GET') {
+            const isHttps = req.headers['x-forwarded-proto'] === 'https' || req.connection?.encrypted;
+            res.writeHead(302, {
+                'Set-Cookie': auth.buildAdminLogoutCookie(isHttps),
+                'Location': '/admin/login'
+            });
+            return res.end();
+        }
+
+        // Admin Dashboard Page (Protected)
+        if (pathname === '/admin' && req.method === 'GET') {
+            const admin = requireAdmin(req, res);
+            if (!admin) return;
             const proto = req.headers['x-forwarded-proto'] || 'https';
             const host = req.headers.host || '';
             const callbackBase = host ? `${proto}://${host}` : '';
-            return sendHtml(res, 200, renderSetupPage(callbackBase));
+            return sendHtml(res, 200, renderAdminDashboardPage({ admin, callbackBase }));
         }
 
-        if (pathname === '/api/setup/store-key' && req.method === 'POST') {
-            checkRateLimit(`setup_${getClientIp(req)}`, 15, 60000);
+        // Admin API: Overview Stats
+        if (pathname === '/api/admin/stats' && req.method === 'GET') {
+            const admin = requireAdmin(req, res);
+            if (!admin) return;
+            const stats = await db.getDashboardStats();
+            return sendJson(res, 200, { status: 'success', data: stats });
+        }
+
+        // Admin API: List Users & Stores
+        if (pathname === '/api/admin/stores' && req.method === 'GET') {
+            const admin = requireAdmin(req, res);
+            if (!admin) return;
+            const result = await db.listUsersAndStores({
+                search: query.q || query.search || '',
+                status: query.status || 'all',
+                page: parseInt(query.page, 10) || 1,
+                limit: parseInt(query.limit, 10) || 50
+            });
+            return sendJson(res, 200, { status: 'success', data: result });
+        }
+
+        // Admin API: Store Connectivity Toggle (Enable/Disable)
+        const storeStatusMatch = pathname.match(/^\/api\/admin\/stores\/([a-zA-Z0-9_\-]+)\/status$/);
+        if (storeStatusMatch && req.method === 'POST') {
+            const admin = requireAdmin(req, res);
+            if (!admin) return;
+            const storeId = storeStatusMatch[1];
+            const newStatus = body.status;
+            const reason = body.reason || '';
+            const result = await db.updateStoreStatus(storeId, newStatus, {
+                id: admin.id,
+                email: admin.email,
+                ip: getClientIp(req)
+            }, reason);
+            return sendJson(res, 200, { status: 'success', data: result });
+        }
+
+        // Admin API: Audit Logs
+        if (pathname === '/api/admin/audit-logs' && req.method === 'GET') {
+            const admin = requireAdmin(req, res);
+            if (!admin) return;
+            const logs = await db.listAuditLogs(50);
+            return sendJson(res, 200, { status: 'success', data: logs });
+        }
+
+        // Admin API: Change Password
+        if (pathname === '/api/admin/change-password' && req.method === 'POST') {
+            const admin = requireAdmin(req, res);
+            if (!admin) return;
+            const curPass = body.current_password || '';
+            const newPass = body.new_password || '';
+            if (!newPass || newPass.length < 6) {
+                throw new HttpError(400, 'New password must be at least 6 characters long');
+            }
+            const adminUser = await db.getAdminByEmail(admin.email);
+            if (!adminUser || !db.verifyPassword(curPass, adminUser.password_hash)) {
+                throw new HttpError(401, 'Current password is incorrect');
+            }
+            await db.updateAdminPassword(admin.id, newPass);
+            await db.logAudit({
+                admin_id: admin.id,
+                admin_email: admin.email,
+                action: 'ADMIN_PASSWORD_CHANGED',
+                target_type: 'admin',
+                target_id: admin.id,
+                ip_address: getClientIp(req)
+            });
+            return sendJson(res, 200, { status: 'success', message: 'Password updated successfully' });
+        }
+
+        // ============================================================
+        // MIGRATED SETUP FUNCTIONALITY (Admin-Protected)
+        // ============================================================
+
+        // Legacy /setup -> Redirects to /admin#setup (or /admin/login)
+        if (pathname === '/setup' && req.method === 'GET') {
+            const admin = auth.getAdminFromRequest(req);
+            if (admin) {
+                res.writeHead(302, { Location: '/admin#setup' });
+                return res.end();
+            }
+            res.writeHead(302, { Location: '/admin/login?redirect=%2Fadmin%23setup' });
+            return res.end();
+        }
+
+        // Setup API (Available under /api/admin/setup/store-key & protected /api/setup/store-key)
+        if ((pathname === '/api/admin/setup/store-key' || pathname === '/api/setup/store-key') && req.method === 'POST') {
+            const admin = requireAdmin(req, res);
+            if (!admin) return;
+            checkRateLimit(`admin_setup_${admin.id}`, 20, 60000);
+
             const proto = req.headers['x-forwarded-proto'] || 'https';
             const host = req.headers.host || '';
             const defaultBase = host ? `${proto}://${host}` : '';
@@ -241,37 +463,43 @@ const server = http.createServer(async (req, res) => {
                 webhook_secret: body.webhook_secret || '',
                 callback_base_url: body.callback_base_url || defaultBase
             });
+
+            // Automatically persist connected store and merchant user in database
+            await db.saveStoreSetup({
+                store_name: body.store_name || result.shopify_shop_name || 'Shopify Store',
+                shopify_domain: result.shopify_domain || body.shopify_store,
+                source_url: body.source_url,
+                store_key: result.store_key,
+                user_name: body.user_name || body.store_name || 'Store Owner',
+                user_email: body.user_email || '',
+                user_phone: body.user_phone || null,
+                details: {
+                    currency: result.shopify_currency,
+                    categories_found: result.categories_found,
+                    webhook_status: result.webhook_status,
+                    missing_scopes: result.missing_scopes
+                },
+                adminInfo: {
+                    id: admin.id,
+                    email: admin.email,
+                    ip: getClientIp(req)
+                }
+            });
+
             return sendJson(res, 200, { status: 'success', data: result });
         }
 
-        // Welcome / Endpoint Directory
-        if (pathname === '/' && req.method === 'GET') {
-            return sendJson(res, 200, {
-                status: 'success',
-                message: 'CartBridge Multi-Brand Catalog, Login & Order Gateway is running!',
-                endpoints: [
-                    { method: 'GET', path: '/setup', description: 'Stateless multi-store merchant setup & store_key generator' },
-                    { method: 'GET', path: '/api/products?url=<store_url>&page=1&limit=20', description: 'Live catalog products' },
-                    { method: 'GET', path: '/api/categories?url=<store_url>', description: 'Live categories' },
-                    { method: 'GET', path: '/api/categories/:slugOrId/products?url=<store_url>', description: 'Category products' },
-                    { method: 'GET', path: '/api/search?url=<store_url>&q=<keyword>', description: 'Catalog search' },
-                    { method: 'GET', path: '/api/product?url=<slug_or_url>', description: 'Full product details & sizes' },
-                    { method: 'GET', path: '/api/home?url=<store_url>', description: 'Homepage banners & trending' },
-                    { method: 'POST', path: '/api/auth/send-otp', description: 'Send 4-digit OTP to shopper mobile number' },
-                    { method: 'POST', path: '/api/auth/verify-otp', description: 'Verify OTP and return stateless cb_session' },
-                    { method: 'GET', path: '/api/auth/me', description: 'Current shopper profile & saved shipping address' },
-                    { method: 'GET', path: '/api/geo/pincode?pincode=400050', description: 'Resolve city & state from 6-digit Indian pincode' },
-                    { method: 'GET', path: '/api/cart', description: 'Fetch live cart items & payment flags' },
-                    { method: 'POST', path: '/api/cart/add', description: 'Add item/size to live source cart' },
-                    { method: 'POST', path: '/api/cart/update', description: 'Update item quantity in live source cart' },
-                    { method: 'POST', path: '/api/cart/remove', description: 'Remove item from live source cart' },
-                    { method: 'GET', path: '/api/orders', description: 'Fetch logged-in shopper past orders' },
-                    { method: 'POST', path: '/api/orders/cancel', description: 'Cancel an eligible order' },
-                    { method: 'POST', path: '/api/checkout/shopify-draft', description: 'Create zero-storage Shopify Draft Order (invoice_url)' },
-                    { method: 'POST', path: '/api/checkout/order', description: 'Place source COD order directly (Phase 2 Prepaid hook ready)' },
-                    { method: 'POST', path: '/api/webhooks/shopify/orders-create', description: 'Shopify orders/create webhook relay -> Source Store' }
-                ]
-            });
+        // Root Route -> Redirect browser to Admin Panel, or return minimal status for API requests
+        if ((pathname === '/' || pathname === '') && req.method === 'GET') {
+            const accept = req.headers['accept'] || '';
+            if (accept.includes('application/json')) {
+                return sendJson(res, 200, {
+                    status: 'online',
+                    service: 'CartBridge Gateway'
+                });
+            }
+            res.writeHead(302, { Location: '/admin' });
+            return res.end();
         }
 
         // ============================================================
@@ -379,14 +607,14 @@ const server = http.createServer(async (req, res) => {
         // ============================================================
         if (pathname === '/api/auth/send-otp' && req.method === 'POST') {
             checkRateLimit(`otp_send_${getClientIp(req)}_${body.mobile_no || ''}`, 5, 60000);
-            const { session } = resolveShopperAndMerchant(req, query, body);
+            const { session } = await resolveShopperAndMerchant(req, query, body);
             const result = await sendOtp(session, { mobile_no: body.mobile_no, resend: body.resend });
             return sendJson(res, 200, { status: 'success', data: result });
         }
 
         if (pathname === '/api/auth/verify-otp' && req.method === 'POST') {
             checkRateLimit(`otp_verify_${getClientIp(req)}_${body.mobile_no || ''}`, 10, 60000);
-            const { session } = resolveShopperAndMerchant(req, query, body);
+            const { session } = await resolveShopperAndMerchant(req, query, body);
             const result = await verifyOtp(session, { mobile_no: body.mobile_no, otp: body.otp });
             return sendJson(res, 200, {
                 status: 'success',
@@ -399,7 +627,7 @@ const server = http.createServer(async (req, res) => {
         }
 
         if (pathname === '/api/auth/me' && req.method === 'GET') {
-            const { session } = resolveShopperAndMerchant(req, query, body);
+            const { session } = await resolveShopperAndMerchant(req, query, body);
             if (!session.isAuthenticated) {
                 return sendJson(res, 200, { status: 'success', data: { authenticated: false, user: null, address: null } });
             }
@@ -420,7 +648,7 @@ const server = http.createServer(async (req, res) => {
             if (!/^\d{6}$/.test(cleanPin)) {
                 throw new HttpError(400, 'Please enter a valid 6-digit pincode.');
             }
-            const { session } = resolveShopperAndMerchant(req, query, body);
+            const { session } = await resolveShopperAndMerchant(req, query, body);
             const geo = await lookupPincode(storeUrl, cleanPin, session);
             return sendJson(res, 200, {
                 status: 'success',
@@ -432,7 +660,7 @@ const server = http.createServer(async (req, res) => {
         // LIVE CART ROUTES
         // ============================================================
         if (pathname === '/api/cart' && req.method === 'GET') {
-            const { session } = resolveShopperAndMerchant(req, query, body);
+            const { session } = await resolveShopperAndMerchant(req, query, body);
             const result = await getCart(session);
             return sendJson(res, 200, {
                 status: 'success',
@@ -445,7 +673,7 @@ const server = http.createServer(async (req, res) => {
         }
 
         if (pathname === '/api/cart/add' && req.method === 'POST') {
-            const { session } = resolveShopperAndMerchant(req, query, body);
+            const { session } = await resolveShopperAndMerchant(req, query, body);
             const result = await addToCart(session, {
                 product_id: body.product_id,
                 slug: body.slug,
@@ -465,7 +693,7 @@ const server = http.createServer(async (req, res) => {
         }
 
         if (pathname === '/api/cart/update' && req.method === 'POST') {
-            const { session } = resolveShopperAndMerchant(req, query, body);
+            const { session } = await resolveShopperAndMerchant(req, query, body);
             const cartId = body.cart_id || body.id;
             const quantity = body.qty || body.quantity || 1;
             const result = await updateCartQty(session, { cart_id: cartId, qty: quantity });
@@ -480,7 +708,7 @@ const server = http.createServer(async (req, res) => {
         }
 
         if (pathname === '/api/cart/remove' && req.method === 'POST') {
-            const { session } = resolveShopperAndMerchant(req, query, body);
+            const { session } = await resolveShopperAndMerchant(req, query, body);
             const cartId = body.cart_id || body.id || body.add_to_cart_id;
             const result = await removeCartItem(session, { cart_id: cartId });
             return sendJson(res, 200, {
@@ -497,7 +725,7 @@ const server = http.createServer(async (req, res) => {
         // PAST ORDERS ROUTES
         // ============================================================
         if (pathname === '/api/orders' && req.method === 'GET') {
-            const { session } = resolveShopperAndMerchant(req, query, body);
+            const { session } = await resolveShopperAndMerchant(req, query, body);
             const result = await getPastOrders(session, {
                 page: query.page,
                 orderBy: query.orderBy || 'desc'
@@ -506,7 +734,7 @@ const server = http.createServer(async (req, res) => {
         }
 
         if (pathname === '/api/orders/cancel' && req.method === 'POST') {
-            const { session } = resolveShopperAndMerchant(req, query, body);
+            const { session } = await resolveShopperAndMerchant(req, query, body);
             const result = await cancelOrder(session, { order_id: body.order_id });
             return sendJson(res, 200, { status: 'success', data: result });
         }
@@ -515,7 +743,7 @@ const server = http.createServer(async (req, res) => {
         // CHECKOUT & ORDER PLACEMENT ROUTES
         // ============================================================
         if (pathname === '/api/checkout/shopify-draft' && req.method === 'POST') {
-            const { merchant, session } = resolveShopperAndMerchant(req, query, body);
+            const { merchant, session } = await resolveShopperAndMerchant(req, query, body);
             const draft = await createShopifyDraftCheckout(merchant, session, {
                 payment_mode: body.payment_mode || 'cod',
                 shipping_address: body.shipping_address || null
@@ -524,7 +752,7 @@ const server = http.createServer(async (req, res) => {
         }
 
         if (pathname === '/api/checkout/order' && req.method === 'POST') {
-            const { session } = resolveShopperAndMerchant(req, query, body);
+            const { session } = await resolveShopperAndMerchant(req, query, body);
             const placed = await placeSourceOrder(session, {
                 shippingAddress: body.shipping_address || body,
                 paymentMode: body.payment_mode || 'cod',
@@ -580,12 +808,21 @@ const server = http.createServer(async (req, res) => {
 server.keepAliveTimeout = 65000;
 server.headersTimeout = 66000;
 
-server.listen(PORT, HOST, () => {
-    console.log(`\n======================================================`);
-    console.log(` CartBridge Multi-Brand Gateway running at http://${HOST}:${PORT}`);
-    console.log(` Live Catalog + OTP Login + Cart + Shopify Order Relay`);
-    console.log(`======================================================\n`);
-});
+(async () => {
+    try {
+        await db.ensureDefaultAdmin();
+    } catch (e) {
+        console.warn('[Database] ensureDefaultAdmin warning:', e.message);
+    }
+
+    server.listen(PORT, HOST, () => {
+        console.log(`\n======================================================`);
+        console.log(` CartBridge Multi-Brand Gateway running at http://${HOST}:${PORT}`);
+        console.log(` Admin Dashboard available at http://${HOST}:${PORT}/admin`);
+        console.log(` Live Catalog + OTP Login + Cart + Shopify Order Relay`);
+        console.log(`======================================================\n`);
+    });
+})();
 
 // Graceful shutdown on SIGTERM / SIGINT signals
 function gracefulShutdown(signal) {

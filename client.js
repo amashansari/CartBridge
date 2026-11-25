@@ -1,5 +1,5 @@
 /**
- * Shoegasm & Multi-Brand API Client
+ * Universal Multi-Brand Catalog API Client
  * Automatic key discovery & dynamic tenant encryption.
  * Zero external dependencies (uses native Node.js crypto, https & http).
  */
@@ -199,7 +199,7 @@ function buildCookieHeader(cookies) {
 
 /**
  * Sends an encrypted POST request to any brand store.
- * @param {string} storeUrl - Target store URL (e.g. 'https://shoegasm.in')
+ * @param {string} storeUrl - Target store URL (e.g. 'https://supplier-store.com')
  * @param {string} endpoint - API route (e.g. 'all-category', 'category-products')
  * @param {object} payload - Plain JSON body
  * @param {boolean} isMultipart - Whether to encode as multipart/form-data

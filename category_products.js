@@ -28,7 +28,10 @@ async function getCachedCategories(storeUrl) {
 /**
  * Fetches products belonging to a specific category in any store.
  */
-async function getProductsByCategory(storeUrl = 'https://shoegasm.in', categorySlugOrId, options = {}) {
+async function getProductsByCategory(storeUrl, categorySlugOrId, options = {}) {
+    if (!storeUrl) {
+        throw new Error('Source store URL is required');
+    }
     const page = Math.max(1, parseInt(options.page, 10) || 1);
     const limit = Math.min(100, Math.max(1, parseInt(options.limit || options.per_page, 10) || 20));
     const sort = normalizeSort(options.sort || options.orderby);

@@ -26,7 +26,7 @@ Merchants do **not** import or store supplier products inside Shopify's Products
 2. **Shopify App Scopes Required for Checkout & Order Relay**:
    - `write_draft_orders` *(create checkout `invoice_url` without storing products in Shopify)*
    - `read_orders` *(receive/register `orders/create` webhook)*
-   - `write_orders` *(optional — lets CartBridge tag & annotate synced Shopify orders with `Shoegasm-Placed`)*
+   - `write_orders` *(optional — lets CartBridge tag & annotate synced Shopify orders with `Supplier-Placed`)*
 
 3. **Connect Store & Register Webhook (`/setup`)**:
    - Open `https://<your-render-service>/setup` after deploying.

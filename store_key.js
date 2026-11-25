@@ -132,7 +132,7 @@ function isDisallowedHost(hostname) {
 }
 
 /**
- * Normalizes a Cartpe/Shoegasm source store URL to its origin.
+ * Normalizes a source catalog store URL to its origin.
  * Protects against SSRF, internal network scanning, and unencrypted HTTP transport.
  */
 function normalizeUrl(input) {
@@ -145,18 +145,18 @@ function normalizeUrl(input) {
     try {
         parsed = new URL(u);
     } catch {
-        throw new HttpError(400, 'Invalid Source Store URL. Example: https://shoegasm.in');
+        throw new HttpError(400, 'Invalid Source Store URL. Example: https://supplier-store.com');
     }
 
     const isTestEnv = process.env.NODE_ENV === 'test' || process.env.ALLOW_INSECURE_HTTP === '1';
 
     // Enforce HTTPS in production
     if (!isTestEnv && parsed.protocol !== 'https:') {
-        throw new HttpError(400, 'Insecure Source Store URL. HTTPS is required. Example: https://shoegasm.in');
+        throw new HttpError(400, 'Insecure Source Store URL. HTTPS is required. Example: https://supplier-store.com');
     }
 
     if (!parsed.hostname || !parsed.hostname.includes('.')) {
-        throw new HttpError(400, 'Invalid Source Store URL domain. Example: https://shoegasm.in');
+        throw new HttpError(400, 'Invalid Source Store URL domain. Example: https://supplier-store.com');
     }
 
     // Block SSRF / private IP / cloud metadata probing
@@ -292,9 +292,11 @@ function resolveMerchantConfig({ storeKey = '', sourceUrl = '', query = {}, head
         };
     }
 
-    const resolvedSource = normalizeUrl(
-        sourceUrl || body.url || body.store || query.url || query.store || headers['x-store-url'] || process.env.SOURCE_STORE_URL || 'https://shoegasm.in'
-    );
+    const rawCandidate = sourceUrl || body.url || body.store || query.url || query.store || headers['x-store-url'] || process.env.SOURCE_STORE_URL || '';
+    if (!rawCandidate) {
+        throw new HttpError(400, 'Source Catalog Store URL is required. Please pass store_key or ?url=<supplier_store_url>');
+    }
+    const resolvedSource = normalizeUrl(rawCandidate);
     const envShop = process.env.SHOPIFY_STORE_DOMAIN || process.env.SHOPIFY_STORE || '';
     const envToken = process.env.SHOPIFY_ADMIN_TOKEN || process.env.SHOPIFY_ACCESS_TOKEN || '';
     const envWebhookSecret = process.env.SHOPIFY_WEBHOOK_SECRET || process.env.SHOPIFY_API_SECRET || process.env.SHOPIFY_CLIENT_SECRET || '';
@@ -327,10 +329,13 @@ function compactUser(user) {
 }
 
 /**
- * Encrypts a shopper's Cartpe/Shoegasm session into an opaque token (`cb_sess_v1_...`).
+ * Encrypts a shopper's session into an opaque token (`cb_sess_v1_...`).
  */
 function createSessionToken({ storeUrl, token = '', user = null, cookies = {} }) {
-    const cleanSource = normalizeUrl(storeUrl || 'https://shoegasm.in');
+    if (!storeUrl) {
+        throw new HttpError(400, 'storeUrl is required to create a session token');
+    }
+    const cleanSource = normalizeUrl(storeUrl);
     return sealToken(SESSION_PREFIX, {
         v: 1,
         s: cleanSource,
@@ -417,6 +422,7 @@ module.exports = {
     SESSION_PREFIX,
     SHIPPING_PREFIX,
     isMasterKeyConfigured,
+    getMasterKeyBuffer,
     normalizeUrl,
     normalizeShopifyDomain,
     createStoreKey,

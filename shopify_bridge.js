@@ -136,7 +136,7 @@ async function createShopifyDraftCheckout(merchantConfig, session, options = {})
         throw new HttpError(400, `"${outOfStock.product_name}" is currently out of stock. Please remove it from cart.`);
     }
 
-    // Best-effort prefill from shopper's saved Shoegasm profile, merged with Cart Drawer form input
+    // Best-effort prefill from shopper's saved source store profile, merged with Cart Drawer form input
     let savedProfile = null;
     try {
         savedProfile = await getSavedAddress(cartResult.session);
@@ -289,7 +289,7 @@ function getLineProperty(lineItem, name) {
 /**
  * Best-effort note/tag update on Shopify Order (requires optional `write_orders` scope).
  */
-async function annotateShopifyOrderBestEffort(merchantConfig, shopifyOrderId, noteAppend, extraTag = 'Shoegasm-Placed') {
+async function annotateShopifyOrderBestEffort(merchantConfig, shopifyOrderId, noteAppend, extraTag = 'Supplier-Placed') {
     if (!merchantConfig?.shopify_store || !merchantConfig?.shopify_token || !shopifyOrderId) return;
     try {
         await shopifyAdminRequest(
@@ -376,7 +376,7 @@ async function handleShopifyOrderWebhook(rawBodyBuffer, headers = {}, query = {}
             status: 'deferred_prepaid',
             shopify_order_id: shopifyOrderId,
             shopify_order_name: order.name,
-            message: 'Shopify order is already paid online; skipping Shoegasm COD placement to avoid charging cash twice (Prepaid Phase 2 slot).'
+            message: 'Shopify order is already paid online; skipping source store COD placement to avoid charging cash twice (Prepaid Phase 2 slot).'
         };
         markOrderProcessed(shopifyOrderId, res);
         await annotateShopifyOrderBestEffort(
@@ -472,7 +472,7 @@ async function handleShopifyOrderWebhook(rawBodyBuffer, headers = {}, query = {}
             merchantConfig,
             shopifyOrderId,
             `${order.note ? order.note + '\n' : ''}[CartBridge] Placed COD order on ${decodedSession.storeUrl} for shopper ${decodedSession.user?.mobile_no || ''}.`,
-            'Shoegasm-Placed'
+            'Supplier-Placed'
         );
 
         return result;

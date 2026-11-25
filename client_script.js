@@ -7,8 +7,8 @@
  *   node client_script.js <brand_url>
  * 
  * Examples:
- *   node client_script.js https://shoegasm.in
- *   node client_script.js https://shoegasm.in/product-detail/casablanc-a-premium-imported-all-over-printed-shirt-sale-3048-npi765326233-shoegasm
+ *   node client_script.js https://supplier-store.com
+ *   node client_script.js https://supplier-store.com/product-detail/sample-product
  */
 
 const https = require('https');
@@ -39,7 +39,7 @@ function get(endpoint) {
 async function run(inputUrl) {
     if (!inputUrl) {
         console.log('Usage: node client_script.js <store_url_or_product_url>');
-        console.log('Example: node client_script.js https://shoegasm.in');
+        console.log('Example: node client_script.js https://supplier-store.com');
         process.exit(1);
     }
 

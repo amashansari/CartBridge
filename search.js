@@ -12,7 +12,10 @@ const { normalizeProduct, normalizeSort } = require('./home');
  * @param {string} query
  * @param {object} options
  */
-async function searchProducts(storeUrl = 'https://shoegasm.in', query = '', options = {}) {
+async function searchProducts(storeUrl, query = '', options = {}) {
+    if (!storeUrl) {
+        throw new Error('Source store URL is required to search products');
+    }
     const searchTerm = (query || '').trim();
 
     if (!searchTerm) {

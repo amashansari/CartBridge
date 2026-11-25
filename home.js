@@ -48,7 +48,8 @@ function normalizeProduct(raw) {
     };
 }
 
-async function getBanners(storeUrl = 'https://shoegasm.in') {
+async function getBanners(storeUrl) {
+    if (!storeUrl) throw new Error('Source store URL is required');
     const res = await dynamicApiRequest(storeUrl, 'home/slider', {}, true);
     const rawSliders = res.data?.data?.web_slider || [];
 
@@ -59,7 +60,8 @@ async function getBanners(storeUrl = 'https://shoegasm.in') {
     }));
 }
 
-async function getStoreInfo(storeUrl = 'https://shoegasm.in') {
+async function getStoreInfo(storeUrl) {
+    if (!storeUrl) throw new Error('Source store URL is required');
     const res = await dynamicApiRequest(storeUrl, 'home/site-info', {}, true);
     const vendor = res.data?.data?.vendor || {};
 
@@ -70,7 +72,8 @@ async function getStoreInfo(storeUrl = 'https://shoegasm.in') {
     };
 }
 
-async function getFeaturedProducts(storeUrl = 'https://shoegasm.in', limit = 8) {
+async function getFeaturedProducts(storeUrl, limit = 8) {
+    if (!storeUrl) throw new Error('Source store URL is required');
     const res = await dynamicApiRequest(storeUrl, 'category-products', {
         page: 1,
         per_page: limit,
@@ -82,7 +85,8 @@ async function getFeaturedProducts(storeUrl = 'https://shoegasm.in', limit = 8) 
     return rawList.map(normalizeProduct);
 }
 
-async function getNewArrivals(storeUrl = 'https://shoegasm.in', limit = 8) {
+async function getNewArrivals(storeUrl, limit = 8) {
+    if (!storeUrl) throw new Error('Source store URL is required');
     const res = await dynamicApiRequest(storeUrl, 'category-products', {
         page: 1,
         per_page: limit,
@@ -94,7 +98,8 @@ async function getNewArrivals(storeUrl = 'https://shoegasm.in', limit = 8) {
     return rawList.map(normalizeProduct);
 }
 
-async function getHomePageData(storeUrl = 'https://shoegasm.in') {
+async function getHomePageData(storeUrl) {
+    if (!storeUrl) throw new Error('Source store URL is required');
     const [store, banners, allCategories, featuredProducts, newArrivals] = await Promise.all([
         getStoreInfo(storeUrl),
         getBanners(storeUrl),
