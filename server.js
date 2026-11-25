@@ -245,6 +245,16 @@ const server = http.createServer(async (req, res) => {
     const pathname = parsedUrl.pathname.replace(/\/$/, '') || '/';
     const query = parsedUrl.query;
 
+    // Static browser probes (no-op)
+    if (pathname === '/favicon.ico') {
+        res.writeHead(204);
+        return res.end();
+    }
+    if (pathname === '/robots.txt') {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        return res.end('User-agent: *\nDisallow: /admin\n');
+    }
+
     try {
         // ------------------------------------------------------------
         // Shopify Orders Webhook (MUST verify raw body bytes before JSON parse)
@@ -260,11 +270,8 @@ const server = http.createServer(async (req, res) => {
 
         // Resolve storeUrl only for storefront catalog/product routes
         let storeUrl = '';
-        const isStorefrontRoute = !pathname.startsWith('/admin') &&
-                                  !pathname.startsWith('/api/admin') &&
-                                  pathname !== '/health' &&
-                                  pathname !== '/setup' &&
-                                  pathname !== '/';
+        const isStorefrontRoute = pathname.startsWith('/api/') &&
+                                  !pathname.startsWith('/api/admin');
         if (isStorefrontRoute) {
             storeUrl = await resolveStoreUrl(req, query, body);
         }
