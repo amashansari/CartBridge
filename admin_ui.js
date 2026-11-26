@@ -1,11 +1,12 @@
 /**
  * Enterprise Minimalist Admin Panel UI for CartBridge
  *
- * Design inspired by Linear, Stripe, and Vercel:
- * - Neutral dark surface palette (zinc/slate), zero loud gradients, zero AI-aesthetic fluff.
- * - Clean SVG stroke iconography, crisp typography with Inter/system font stack.
- * - Completely zero-horizontal-overflow layout: tables fit their containers cleanly on all viewports.
- * - Polished state components (segmented pills, minimal toggle switches, subtle modal dialogs).
+ * Light Theme (Linear / Stripe / Vercel aesthetic):
+ * - Pure white cards & panels with subtle 1px border (#e2e8f0).
+ * - Canvas background: clean off-white (#f8fafc).
+ * - High-contrast typography: rich dark slate (#0f172a), medium slate (#475467), subtle slate (#64748b).
+ * - Responsive table container with smooth horizontal scroll and completely hidden scrollbars.
+ * - Minimum column widths so text/data is never clipped or unreadable.
  */
 
 function escapeHtml(str) {
@@ -33,56 +34,67 @@ function renderAdminLoginPage(errorMessage = '', redirectUrl = '/admin') {
     html, body { height: 100%; width: 100%; }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-      background: #09090b;
-      color: #f4f4f5;
+      background: #f8fafc;
+      color: #0f172a;
       display: flex;
       align-items: center;
       justify-content: center;
       padding: 24px;
       -webkit-font-smoothing: antialiased;
     }
+    * {
+      scrollbar-width: none;
+      -ms-overflow-style: none;
+    }
+    *::-webkit-scrollbar {
+      display: none;
+      width: 0;
+      height: 0;
+    }
     .login-container {
       width: 100%;
       max-width: 380px;
     }
     .brand-header {
-      margin-bottom: 32px;
+      margin-bottom: 28px;
       text-align: left;
     }
     .brand-mark {
-      width: 36px;
-      height: 36px;
-      background: #18181b;
-      border: 1px solid rgba(255, 255, 255, 0.12);
+      width: 38px;
+      height: 38px;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
       border-radius: 8px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       margin-bottom: 16px;
-      color: #fafafa;
+      color: #0f172a;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
     }
     .login-title {
       font-size: 20px;
       font-weight: 600;
       letter-spacing: -0.02em;
-      color: #fafafa;
+      color: #0f172a;
     }
     .login-sub {
       font-size: 13px;
-      color: #71717a;
+      color: #64748b;
       margin-top: 6px;
-      line-height: 1.4;
+      line-height: 1.45;
     }
     .login-card {
-      background: #121215;
-      border: 1px solid rgba(255, 255, 255, 0.08);
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
       border-radius: 10px;
       padding: 28px;
+      box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -2px rgba(0, 0, 0, 0.05);
     }
     .error-banner {
-      background: rgba(239, 68, 68, 0.08);
-      border: 1px solid rgba(239, 68, 68, 0.2);
-      color: #f87171;
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+      color: #b91c1c;
       padding: 10px 12px;
       border-radius: 6px;
       font-size: 13px;
@@ -93,32 +105,32 @@ function renderAdminLoginPage(errorMessage = '', redirectUrl = '/admin') {
       display: block;
       font-size: 12px;
       font-weight: 500;
-      color: #a1a1aa;
+      color: #334155;
       margin-bottom: 6px;
     }
     input {
       width: 100%;
       height: 38px;
       padding: 0 12px;
-      background: #09090b;
-      border: 1px solid rgba(255, 255, 255, 0.1);
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
       border-radius: 6px;
-      color: #f4f4f5;
+      color: #0f172a;
       font-size: 13px;
       outline: none;
       transition: border-color 0.15s, box-shadow 0.15s;
     }
     input:focus {
-      border-color: rgba(255, 255, 255, 0.3);
-      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.3);
+      border-color: #0f172a;
+      box-shadow: 0 0 0 1px #0f172a;
     }
-    input::placeholder { color: #52525b; }
+    input::placeholder { color: #94a3b8; }
     .btn-submit {
       width: 100%;
       height: 38px;
       margin-top: 8px;
-      background: #f4f4f5;
-      color: #09090b;
+      background: #0f172a;
+      color: #ffffff;
       border: none;
       border-radius: 6px;
       font-size: 13px;
@@ -126,12 +138,12 @@ function renderAdminLoginPage(errorMessage = '', redirectUrl = '/admin') {
       cursor: pointer;
       transition: background 0.15s;
     }
-    .btn-submit:hover { background: #e4e4e7; }
+    .btn-submit:hover { background: #1e293b; }
     .btn-submit:disabled { opacity: 0.5; cursor: not-allowed; }
     .login-footer {
       text-align: center;
       font-size: 11px;
-      color: #52525b;
+      color: #94a3b8;
       margin-top: 24px;
     }
   </style>
@@ -185,28 +197,28 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>CartBridge Admin</title>
   <style>
-    /* Reset & Base Tokens */
+    /* Reset & Base Tokens (Clean Modern SaaS Light Palette) */
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
       height: 100%;
       width: 100%;
       overflow: hidden;
-      background: #09090b;
-      color: #f4f4f5;
+      background: #f8fafc;
+      color: #0f172a;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
       -webkit-font-smoothing: antialiased;
     }
 
-    /* Scrollbar System (Hide visuals, keep behavior) */
+    /* Scrollbar System (Completely hidden visually while preserving smooth scrolling) */
     * {
-      scrollbar-width: thin;
-      scrollbar-color: rgba(255, 255, 255, 0.1) transparent;
+      scrollbar-width: none;
+      -ms-overflow-style: none;
     }
-    ::-webkit-scrollbar { width: 5px; height: 0; }
-    ::-webkit-scrollbar:horizontal { display: none; height: 0; }
-    ::-webkit-scrollbar-track { background: transparent; }
-    ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.1); border-radius: 4px; }
-    ::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.2); }
+    *::-webkit-scrollbar {
+      display: none;
+      width: 0;
+      height: 0;
+    }
 
     /* App Shell */
     .app-layout {
@@ -214,15 +226,16 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       height: 100vh;
       width: 100vw;
       overflow: hidden;
+      background: #f8fafc;
     }
 
-    /* Sidebar (Linear / Vercel style) */
+    /* Sidebar */
     .sidebar {
       width: 240px;
       min-width: 240px;
       max-width: 240px;
-      background: #09090b;
-      border-right: 1px solid rgba(255, 255, 255, 0.08);
+      background: #ffffff;
+      border-right: 1px solid #e2e8f0;
       display: flex;
       flex-direction: column;
       flex-shrink: 0;
@@ -234,33 +247,34 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       display: flex;
       align-items: center;
       gap: 10px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      border-bottom: 1px solid #e2e8f0;
+      background: #ffffff;
     }
     .brand-icon {
-      width: 24px;
-      height: 24px;
-      background: #18181b;
-      border: 1px solid rgba(255, 255, 255, 0.12);
+      width: 26px;
+      height: 26px;
+      background: #f1f5f9;
+      border: 1px solid #e2e8f0;
       border-radius: 6px;
       display: flex;
       align-items: center;
       justify-content: center;
-      color: #f4f4f5;
+      color: #0f172a;
       flex-shrink: 0;
     }
     .brand-title {
       font-size: 13px;
       font-weight: 600;
       letter-spacing: -0.01em;
-      color: #fafafa;
+      color: #0f172a;
     }
     .brand-pill {
       font-size: 10px;
       font-weight: 500;
-      color: #71717a;
-      background: #18181b;
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      padding: 1px 5px;
+      color: #64748b;
+      background: #f1f5f9;
+      border: 1px solid #e2e8f0;
+      padding: 1px 6px;
       border-radius: 4px;
       margin-left: auto;
     }
@@ -277,9 +291,9 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       display: flex;
       align-items: center;
       gap: 10px;
-      padding: 7px 10px;
+      padding: 8px 10px;
       border-radius: 6px;
-      color: #a1a1aa;
+      color: #475467;
       font-size: 13px;
       font-weight: 500;
       cursor: pointer;
@@ -287,13 +301,13 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       transition: background 0.12s, color 0.12s;
     }
     .nav-item:hover {
-      background: rgba(255, 255, 255, 0.04);
-      color: #f4f4f5;
+      background: #f1f5f9;
+      color: #0f172a;
     }
     .nav-item.active {
-      background: rgba(255, 255, 255, 0.08);
-      color: #fafafa;
-      font-weight: 500;
+      background: #f1f5f9;
+      color: #0f172a;
+      font-weight: 600;
     }
     .nav-icon {
       width: 16px;
@@ -301,15 +315,18 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       display: flex;
       align-items: center;
       justify-content: center;
-      color: #71717a;
+      color: #64748b;
       flex-shrink: 0;
     }
-    .nav-item.active .nav-icon { color: #f4f4f5; }
+    .nav-item:hover .nav-icon,
+    .nav-item.active .nav-icon {
+      color: #0f172a;
+    }
 
     .sidebar-footer {
       padding: 12px 14px;
-      border-top: 1px solid rgba(255, 255, 255, 0.08);
-      background: #09090b;
+      border-top: 1px solid #e2e8f0;
+      background: #ffffff;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -324,8 +341,8 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
     .user-avatar {
       width: 26px;
       height: 26px;
-      background: #27272a;
-      color: #f4f4f5;
+      background: #e2e8f0;
+      color: #0f172a;
       font-size: 11px;
       font-weight: 600;
       border-radius: 50%;
@@ -338,30 +355,34 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
     .user-email {
       font-size: 12px;
       font-weight: 500;
-      color: #f4f4f5;
+      color: #0f172a;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
     .user-role {
       font-size: 10px;
-      color: #71717a;
+      color: #64748b;
       text-transform: uppercase;
       letter-spacing: 0.02em;
+      font-weight: 500;
     }
     .btn-logout {
       background: transparent;
       border: none;
-      color: #71717a;
+      color: #64748b;
       padding: 6px;
       border-radius: 4px;
       cursor: pointer;
       display: flex;
       align-items: center;
       text-decoration: none;
-      transition: color 0.12s;
+      transition: color 0.12s, background 0.12s;
     }
-    .btn-logout:hover { color: #f4f4f5; }
+    .btn-logout:hover {
+      color: #0f172a;
+      background: #f1f5f9;
+    }
 
     /* Main Content Area */
     .main-viewport {
@@ -369,23 +390,23 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       display: flex;
       flex-direction: column;
       overflow: hidden;
-      background: #09090b;
+      background: #f8fafc;
       min-width: 0;
     }
     .topbar {
       height: 56px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      border-bottom: 1px solid #e2e8f0;
       padding: 0 28px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       flex-shrink: 0;
-      background: #09090b;
+      background: #ffffff;
     }
     .breadcrumb-title {
       font-size: 14px;
-      font-weight: 500;
-      color: #f4f4f5;
+      font-weight: 600;
+      color: #0f172a;
     }
     .topbar-actions {
       display: flex;
@@ -395,8 +416,8 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
     .btn-top-action {
       height: 32px;
       padding: 0 12px;
-      background: #f4f4f5;
-      color: #09090b;
+      background: #0f172a;
+      color: #ffffff;
       border: none;
       border-radius: 6px;
       font-size: 12px;
@@ -407,7 +428,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       align-items: center;
       gap: 6px;
     }
-    .btn-top-action:hover { background: #e4e4e7; }
+    .btn-top-action:hover { background: #1e293b; }
 
     .content-scrollable {
       flex: 1;
@@ -420,7 +441,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
     .tab-content { display: none; width: 100%; max-width: 100%; min-width: 0; }
     .tab-content.active { display: block; }
 
-    /* Stat Cards Grid */
+    /* Stat KPI Cards Grid */
     .stats-row {
       display: grid;
       grid-template-columns: repeat(4, 1fr);
@@ -429,24 +450,25 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       width: 100%;
     }
     .kpi-card {
-      background: #121215;
-      border: 1px solid rgba(255, 255, 255, 0.08);
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
       border-radius: 8px;
       padding: 16px 18px;
       min-width: 0;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
     }
     .kpi-label {
       font-size: 11px;
-      font-weight: 500;
+      font-weight: 600;
       text-transform: uppercase;
       letter-spacing: 0.04em;
-      color: #71717a;
+      color: #64748b;
     }
     .kpi-value {
       font-size: 26px;
-      font-weight: 600;
+      font-weight: 700;
       letter-spacing: -0.02em;
-      color: #fafafa;
+      color: #0f172a;
       margin-top: 6px;
     }
     .kpi-indicator {
@@ -454,86 +476,94 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       align-items: center;
       gap: 6px;
       font-size: 12px;
-      color: #71717a;
+      color: #64748b;
       margin-top: 4px;
     }
     .dot-indicator {
       width: 6px;
       height: 6px;
       border-radius: 50%;
-      background: #71717a;
+      background: #94a3b8;
     }
     .dot-green { background: #10b981; }
     .dot-red { background: #ef4444; }
 
     /* Card Panels */
     .panel {
-      background: #121215;
-      border: 1px solid rgba(255, 255, 255, 0.08);
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
       border-radius: 8px;
       margin-bottom: 24px;
       overflow: hidden;
       width: 100%;
       max-width: 100%;
       min-width: 0;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
     }
     .panel-header {
       padding: 18px 20px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      border-bottom: 1px solid #e2e8f0;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 16px;
       flex-wrap: wrap;
+      background: #ffffff;
     }
     .panel-title {
       font-size: 14px;
       font-weight: 600;
-      color: #fafafa;
+      color: #0f172a;
     }
     .panel-sub {
       font-size: 12px;
-      color: #71717a;
+      color: #64748b;
       margin-top: 2px;
     }
 
     /* Filters & Search Toolbar */
     .toolbar-row {
       padding: 14px 20px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      border-bottom: 1px solid #e2e8f0;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 14px;
       flex-wrap: wrap;
+      background: #ffffff;
     }
     .search-input-wrap {
       display: flex;
       align-items: center;
-      background: #09090b;
-      border: 1px solid rgba(255, 255, 255, 0.1);
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
       border-radius: 6px;
       padding: 0 10px;
       height: 32px;
       width: 280px;
       gap: 8px;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .search-input-wrap:focus-within {
+      border-color: #0f172a;
+      box-shadow: 0 0 0 1px #0f172a;
     }
     .search-input-wrap input {
       background: transparent;
       border: none;
-      color: #f4f4f5;
+      color: #0f172a;
       font-size: 12px;
       outline: none;
       width: 100%;
     }
-    .search-input-wrap input::placeholder { color: #52525b; }
-    .search-icon-svg { color: #71717a; flex-shrink: 0; }
+    .search-input-wrap input::placeholder { color: #94a3b8; }
+    .search-icon-svg { color: #64748b; flex-shrink: 0; }
 
-    /* Segmented Control (Pills) */
+    /* Segmented Control */
     .segmented-control {
       display: inline-flex;
-      background: #09090b;
-      border: 1px solid rgba(255, 255, 255, 0.08);
+      background: #f1f5f9;
+      border: 1px solid #e2e8f0;
       border-radius: 6px;
       padding: 2px;
       gap: 2px;
@@ -542,60 +572,68 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       padding: 4px 10px;
       font-size: 12px;
       font-weight: 500;
-      color: #71717a;
+      color: #64748b;
       background: transparent;
       border: none;
       border-radius: 4px;
       cursor: pointer;
       transition: background 0.12s, color 0.12s;
     }
-    .seg-btn:hover { color: #f4f4f5; }
+    .seg-btn:hover { color: #0f172a; }
     .seg-btn.active {
-      background: #27272a;
-      color: #f4f4f5;
+      background: #ffffff;
+      color: #0f172a;
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
     }
 
-    /* Tables (Fixed layout, Zero Horizontal Scrollbar) */
+    /* Tables (Smooth scroll with hidden scrollbar visuals) */
     .table-container {
       width: 100%;
       max-width: 100%;
       min-width: 0;
-      overflow: hidden;
+      overflow-x: auto;
+      overflow-y: hidden;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+      -ms-overflow-style: none;
+    }
+    .table-container::-webkit-scrollbar {
+      display: none;
+      width: 0;
+      height: 0;
     }
     table {
       width: 100%;
+      min-width: 780px; /* Ensures all columns stay spacious and readable on any screen size */
       table-layout: fixed;
       border-collapse: collapse;
       font-size: 13px;
       text-align: left;
     }
     thead th {
-      height: 36px;
+      height: 38px;
       padding: 0 16px;
-      background: #09090b;
-      color: #71717a;
+      background: #f8fafc;
+      color: #475467;
       font-size: 11px;
-      font-weight: 500;
+      font-weight: 600;
       text-transform: uppercase;
       letter-spacing: 0.04em;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      border-bottom: 1px solid #e2e8f0;
       white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
     }
     tbody tr {
-      border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+      border-bottom: 1px solid #f1f5f9;
       transition: background 0.1s;
     }
     tbody tr:last-child { border-bottom: none; }
-    tbody tr:hover { background: rgba(255, 255, 255, 0.02); }
+    tbody tr:hover { background: #f8fafc; }
     tbody td {
       padding: 12px 16px;
-      color: #d4d4d8;
+      color: #334155;
       vertical-align: middle;
       white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
     }
 
     /* Status Pills */
@@ -605,7 +643,18 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       gap: 6px;
       font-size: 12px;
       font-weight: 500;
-      color: #a1a1aa;
+      padding: 2px 8px;
+      border-radius: 9999px;
+    }
+    .status-pill.active {
+      background: #ecfdf5;
+      border: 1px solid #a7f3d0;
+      color: #065f46;
+    }
+    .status-pill.disabled {
+      background: #f1f5f9;
+      border: 1px solid #e2e8f0;
+      color: #64748b;
     }
     .status-dot {
       width: 6px;
@@ -613,7 +662,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       border-radius: 50%;
     }
     .status-dot.active { background: #10b981; }
-    .status-dot.disabled { background: #71717a; }
+    .status-dot.disabled { background: #94a3b8; }
 
     /* Minimal Switch Component */
     .switch-wrap {
@@ -633,7 +682,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       position: absolute;
       cursor: pointer;
       top: 0; left: 0; right: 0; bottom: 0;
-      background-color: #27272a;
+      background-color: #cbd5e1;
       transition: .15s;
       border-radius: 18px;
     }
@@ -644,9 +693,10 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       width: 14px;
       left: 2px;
       bottom: 2px;
-      background-color: #d4d4d8;
+      background-color: #ffffff;
       transition: .15s;
       border-radius: 50%;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.15);
     }
     input:checked + .slider { background-color: #10b981; }
     input:checked + .slider:before {
@@ -654,15 +704,16 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       background-color: #ffffff;
     }
 
-    /* Utility Buttons */
+    /* Buttons */
     .btn-icon-subtle {
-      background: transparent;
-      border: 1px solid rgba(255, 255, 255, 0.1);
-      color: #a1a1aa;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      color: #0f172a;
       height: 24px;
       padding: 0 8px;
       border-radius: 4px;
       font-size: 11px;
+      font-weight: 500;
       cursor: pointer;
       display: inline-flex;
       align-items: center;
@@ -670,28 +721,31 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       transition: all 0.12s;
     }
     .btn-icon-subtle:hover {
-      background: rgba(255, 255, 255, 0.06);
-      color: #f4f4f5;
-      border-color: rgba(255, 255, 255, 0.2);
+      background: #f1f5f9;
+      border-color: #94a3b8;
     }
     .btn-secondary {
       height: 32px;
       padding: 0 12px;
-      background: #18181b;
-      border: 1px solid rgba(255, 255, 255, 0.1);
-      color: #f4f4f5;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      color: #0f172a;
       border-radius: 6px;
       font-size: 12px;
       font-weight: 500;
       cursor: pointer;
-      transition: background 0.12s;
+      transition: background 0.12s, border-color 0.12s;
     }
-    .btn-secondary:hover { background: #27272a; }
+    .btn-secondary:hover {
+      background: #f8fafc;
+      border-color: #94a3b8;
+    }
 
     /* Form Layouts (Setup & Settings) */
     .form-container {
       max-width: 640px;
       padding: 24px 20px;
+      background: #ffffff;
     }
     .grid-2col {
       display: grid;
@@ -703,45 +757,46 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       display: block;
       font-size: 12px;
       font-weight: 500;
-      color: #a1a1aa;
+      color: #334155;
       margin-bottom: 6px;
     }
     .form-field input {
       width: 100%;
       height: 36px;
       padding: 0 12px;
-      background: #09090b;
-      border: 1px solid rgba(255, 255, 255, 0.1);
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
       border-radius: 6px;
-      color: #f4f4f5;
+      color: #0f172a;
       font-size: 13px;
       outline: none;
       transition: border-color 0.15s, box-shadow 0.15s;
     }
     .form-field input:focus {
-      border-color: rgba(255, 255, 255, 0.3);
-      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.3);
+      border-color: #0f172a;
+      box-shadow: 0 0 0 1px #0f172a;
     }
     .field-hint {
       font-size: 11px;
-      color: #71717a;
+      color: #64748b;
       margin-top: 5px;
       line-height: 1.4;
     }
-    .field-hint strong { color: #a1a1aa; }
+    .field-hint strong { color: #334155; }
     .field-hint code {
       font-family: ui-monospace, Menlo, monospace;
-      background: #09090b;
-      padding: 1px 4px;
+      background: #f1f5f9;
+      padding: 1px 5px;
       border-radius: 3px;
-      color: #d4d4d8;
+      border: 1px solid #e2e8f0;
+      color: #0f172a;
     }
 
     .btn-primary {
       height: 36px;
       padding: 0 16px;
-      background: #f4f4f5;
-      color: #09090b;
+      background: #0f172a;
+      color: #ffffff;
       border: none;
       border-radius: 6px;
       font-size: 13px;
@@ -749,7 +804,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       cursor: pointer;
       transition: background 0.12s;
     }
-    .btn-primary:hover { background: #e4e4e7; }
+    .btn-primary:hover { background: #1e293b; }
     .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
 
     /* Results Box */
@@ -762,33 +817,33 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       line-height: 1.5;
     }
     .setup-result.ok {
-      background: rgba(16, 185, 129, 0.06);
-      border: 1px solid rgba(16, 185, 129, 0.2);
-      color: #a7f3d0;
+      background: #ecfdf5;
+      border: 1px solid #a7f3d0;
+      color: #065f46;
     }
     .setup-result.err {
-      background: rgba(239, 68, 68, 0.06);
-      border: 1px solid rgba(239, 68, 68, 0.2);
-      color: #fca5a5;
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+      color: #b91c1c;
     }
     .token-display {
       margin-top: 10px;
       padding: 10px 12px;
-      background: #09090b;
-      border: 1px solid rgba(255, 255, 255, 0.1);
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
       border-radius: 6px;
       font-family: ui-monospace, Menlo, monospace;
       font-size: 12px;
       word-break: break-all;
-      color: #f4f4f5;
+      color: #0f172a;
     }
 
     /* Modal Dialog */
     .modal-overlay {
       position: fixed;
       top: 0; left: 0; right: 0; bottom: 0;
-      background: rgba(0, 0, 0, 0.7);
-      backdrop-filter: blur(3px);
+      background: rgba(15, 23, 42, 0.4);
+      backdrop-filter: blur(4px);
       display: none;
       align-items: center;
       justify-content: center;
@@ -797,16 +852,16 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
     }
     .modal-overlay.active { display: flex; }
     .modal-box {
-      background: #121215;
-      border: 1px solid rgba(255, 255, 255, 0.1);
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
       border-radius: 8px;
       width: 100%;
       max-width: 420px;
       padding: 22px;
-      box-shadow: 0 20px 40px rgba(0, 0, 0, 0.6);
+      box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 8px 10px -6px rgba(0, 0, 0, 0.1);
     }
-    .modal-title { font-size: 15px; font-weight: 600; color: #fafafa; margin-bottom: 8px; }
-    .modal-desc { font-size: 13px; color: #a1a1aa; line-height: 1.5; margin-bottom: 22px; }
+    .modal-title { font-size: 15px; font-weight: 600; color: #0f172a; margin-bottom: 8px; }
+    .modal-desc { font-size: 13px; color: #475467; line-height: 1.5; margin-bottom: 22px; }
     .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
     .btn-danger {
       height: 32px;
@@ -826,15 +881,14 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       position: fixed;
       bottom: 20px;
       right: 20px;
-      background: #18181b;
-      border: 1px solid rgba(255, 255, 255, 0.12);
-      color: #fafafa;
+      background: #0f172a;
+      color: #ffffff;
       padding: 10px 16px;
       border-radius: 6px;
       font-size: 12px;
       font-weight: 500;
       display: none;
-      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.5);
+      box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1);
       z-index: 2000;
     }
 
@@ -844,12 +898,40 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
     }
     @media (max-width: 768px) {
       .app-layout { flex-direction: column; }
-      .sidebar { width: 100%; min-width: 100%; max-width: 100%; height: auto; border-right: none; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
-      .nav-menu { display: flex; overflow-x: auto; padding: 8px; scrollbar-width: none; -ms-overflow-style: none; }
+      .sidebar {
+        width: 100%;
+        min-width: 100%;
+        max-width: 100%;
+        height: auto;
+        border-right: none;
+        border-bottom: 1px solid #e2e8f0;
+      }
+      .nav-menu {
+        display: flex;
+        overflow-x: auto;
+        padding: 6px 8px;
+        gap: 4px;
+        scrollbar-width: none;
+        -ms-overflow-style: none;
+      }
       .nav-menu::-webkit-scrollbar { display: none; }
+      .nav-menu li { margin-bottom: 0; flex-shrink: 0; }
+      .nav-item { padding: 6px 10px; font-size: 12px; white-space: nowrap; }
+      .sidebar-footer { padding: 8px 14px; }
+      .topbar {
+        padding: 10px 16px;
+        height: auto;
+        min-height: 52px;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+      .toolbar-row { padding: 12px 14px; gap: 10px; }
+      .search-input-wrap { width: 100%; }
+      .segmented-control { width: 100%; }
+      .segmented-control .seg-btn { flex: 1; text-align: center; }
       .stats-row { grid-template-columns: 1fr; }
       .grid-2col { grid-template-columns: 1fr; }
-      .content-scrollable { padding: 16px; }
+      .content-scrollable { padding: 14px; }
     }
   </style>
 </head>
@@ -1000,14 +1082,14 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
               <table>
                 <thead>
                   <tr>
-                    <th style="width: 30%;">Store &amp; Shopify Domain</th>
-                    <th style="width: 35%;">Source Catalog</th>
-                    <th style="width: 15%;">Status</th>
-                    <th style="width: 20%;">Connected</th>
+                    <th style="width: 260px; min-width: 220px;">Store &amp; Shopify Domain</th>
+                    <th style="width: 260px; min-width: 200px;">Source Catalog</th>
+                    <th style="width: 130px; min-width: 120px;">Status</th>
+                    <th style="width: 130px; min-width: 120px;">Connected</th>
                   </tr>
                 </thead>
                 <tbody id="recentStoresTable">
-                  <tr><td colspan="4" style="text-align: center; color: #71717a; padding: 28px;">Loading store data...</td></tr>
+                  <tr><td colspan="4" style="text-align: center; color: #64748b; padding: 28px;">Loading store data...</td></tr>
                 </tbody>
               </table>
             </div>
@@ -1043,16 +1125,16 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
               <table>
                 <thead>
                   <tr>
-                    <th style="width: 24%;">Store &amp; Domain</th>
-                    <th style="width: 20%;">Merchant</th>
-                    <th style="width: 20%;">Source Catalog</th>
-                    <th style="width: 14%;">Store Key</th>
-                    <th style="width: 12%;">Access</th>
-                    <th style="width: 10%;">Created</th>
+                    <th style="width: 220px; min-width: 180px;">Store &amp; Domain</th>
+                    <th style="width: 170px; min-width: 150px;">Merchant</th>
+                    <th style="width: 200px; min-width: 160px;">Source Catalog</th>
+                    <th style="width: 180px; min-width: 150px;">Store Key</th>
+                    <th style="width: 110px; min-width: 100px;">Access</th>
+                    <th style="width: 110px; min-width: 100px;">Created</th>
                   </tr>
                 </thead>
                 <tbody id="storesTableBody">
-                  <tr><td colspan="6" style="text-align: center; color: #71717a; padding: 32px;">Loading stores...</td></tr>
+                  <tr><td colspan="6" style="text-align: center; color: #64748b; padding: 32px;">Loading stores...</td></tr>
                 </tbody>
               </table>
             </div>
@@ -1139,15 +1221,15 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
               <table>
                 <thead>
                   <tr>
-                    <th style="width: 18%;">Timestamp</th>
-                    <th style="width: 22%;">Admin</th>
-                    <th style="width: 18%;">Action</th>
-                    <th style="width: 28%;">Details</th>
-                    <th style="width: 14%;">IP</th>
+                    <th style="width: 180px; min-width: 150px;">Timestamp</th>
+                    <th style="width: 200px; min-width: 160px;">Admin</th>
+                    <th style="width: 160px; min-width: 140px;">Action</th>
+                    <th style="width: 280px; min-width: 220px;">Details</th>
+                    <th style="width: 120px; min-width: 100px;">IP</th>
                   </tr>
                 </thead>
                 <tbody id="auditTableBody">
-                  <tr><td colspan="5" style="text-align: center; color: #71717a; padding: 28px;">Loading logs...</td></tr>
+                  <tr><td colspan="5" style="text-align: center; color: #64748b; padding: 28px;">Loading logs...</td></tr>
                 </tbody>
               </table>
             </div>
@@ -1166,11 +1248,11 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
             <div class="form-container">
               <div class="form-field">
                 <label>Email Address</label>
-                <input type="text" value="${safeAdminEmail}" disabled style="opacity: 0.6; cursor: not-allowed;" />
+                <input type="text" value="${safeAdminEmail}" disabled style="background: #f1f5f9; color: #64748b; cursor: not-allowed;" />
               </div>
               <div class="form-field">
                 <label>Role</label>
-                <input type="text" value="${safeAdminRole}" disabled style="opacity: 0.6; cursor: not-allowed;" />
+                <input type="text" value="${safeAdminRole}" disabled style="background: #f1f5f9; color: #64748b; cursor: not-allowed;" />
               </div>
             </div>
           </div>
@@ -1296,10 +1378,11 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       }
     }
 
-    // Load Stores & Users
+    // Load Stores Directory
     async function loadStores() {
       try {
-        const res = await fetch('/api/admin/stores?status=' + currentFilter);
+        const statusParam = currentFilter === 'all' ? 'all' : currentFilter;
+        const res = await fetch('/api/admin/stores?status=' + encodeURIComponent(statusParam));
         const json = await res.json();
         if (json.status === 'success') {
           storesData = json.data.stores || [];
@@ -1314,7 +1397,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
     function renderRecentStores(list) {
       const tbody = document.getElementById('recentStoresTable');
       if (!list || list.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="4" style="text-align: center; color: #71717a; padding: 24px;">No stores connected yet. Click "+ Connect Store" to begin.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="4" style="text-align: center; color: #64748b; padding: 24px;">No stores connected yet. Click "+ Connect Store" to begin.</td></tr>';
         return;
       }
       tbody.innerHTML = list.map(s => {
@@ -1322,17 +1405,17 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
         const dateStr = s.created_at ? new Date(s.created_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : 'N/A';
         return '<tr>' +
           '<td>' +
-            '<div style="font-weight: 500; color: #fafafa;">' + escapeHtml(s.store_name) + '</div>' +
-            '<div style="font-size: 11px; color: #71717a;"><a href="https://' + escapeHtml(s.shopify_domain) + '" target="_blank" style="color: #71717a; text-decoration: none;">' + escapeHtml(s.shopify_domain) + ' &nearr;</a></div>' +
+            '<div style="font-weight: 600; color: #0f172a; overflow: hidden; text-overflow: ellipsis;">' + escapeHtml(s.store_name) + '</div>' +
+            '<div style="font-size: 11px; color: #64748b; margin-top: 2px;"><a href="https://' + escapeHtml(s.shopify_domain) + '" target="_blank" style="color: #64748b; text-decoration: none;">' + escapeHtml(s.shopify_domain) + ' &nearr;</a></div>' +
           '</td>' +
-          '<td><span style="color: #a1a1aa; font-size: 12px;">' + escapeHtml(s.source_url) + '</span></td>' +
+          '<td><span style="color: #334155; font-size: 12px;">' + escapeHtml(s.source_url) + '</span></td>' +
           '<td>' +
-            '<span class="status-pill">' +
+            '<span class="status-pill ' + (isEnabled ? 'active' : 'disabled') + '">' +
               '<span class="status-dot ' + (isEnabled ? 'active' : 'disabled') + '"></span>' +
               (isEnabled ? 'Active' : 'Disabled') +
             '</span>' +
           '</td>' +
-          '<td style="color: #71717a; font-size: 12px;">' + escapeHtml(dateStr) + '</td>' +
+          '<td style="color: #64748b; font-size: 12px;">' + escapeHtml(dateStr) + '</td>' +
         '</tr>';
       }).join('');
     }
@@ -1340,7 +1423,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
     function renderStoresTable(list) {
       const tbody = document.getElementById('storesTableBody');
       if (!list || list.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="6" style="text-align: center; color: #71717a; padding: 32px;">No stores found matching your criteria.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="6" style="text-align: center; color: #64748b; padding: 32px;">No stores found matching your criteria.</td></tr>';
         return;
       }
 
@@ -1351,33 +1434,33 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
 
         return '<tr>' +
           '<td>' +
-            '<div style="font-weight: 500; color: #fafafa; overflow: hidden; text-overflow: ellipsis;">' + escapeHtml(s.store_name) + '</div>' +
-            '<div style="font-size: 11px; color: #71717a; overflow: hidden; text-overflow: ellipsis;"><a href="https://' + escapeHtml(s.shopify_domain) + '" target="_blank" style="color: #71717a; text-decoration: none;">' + escapeHtml(s.shopify_domain) + ' &nearr;</a></div>' +
+            '<div style="font-weight: 600; color: #0f172a; overflow: hidden; text-overflow: ellipsis;">' + escapeHtml(s.store_name) + '</div>' +
+            '<div style="font-size: 11px; color: #64748b; margin-top: 2px; overflow: hidden; text-overflow: ellipsis;"><a href="https://' + escapeHtml(s.shopify_domain) + '" target="_blank" style="color: #64748b; text-decoration: none;">' + escapeHtml(s.shopify_domain) + ' &nearr;</a></div>' +
           '</td>' +
           '<td>' +
-            '<div style="color: #e4e4e7; overflow: hidden; text-overflow: ellipsis;">' + escapeHtml(s.user_name || 'N/A') + '</div>' +
-            '<div style="font-size: 11px; color: #71717a; overflow: hidden; text-overflow: ellipsis;">' + escapeHtml(s.user_email || 'N/A') + '</div>' +
+            '<div style="color: #0f172a; font-weight: 500; overflow: hidden; text-overflow: ellipsis;">' + escapeHtml(s.user_name || 'N/A') + '</div>' +
+            '<div style="font-size: 11px; color: #64748b; margin-top: 2px; overflow: hidden; text-overflow: ellipsis;">' + escapeHtml(s.user_email || 'N/A') + '</div>' +
           '</td>' +
-          '<td><span style="color: #a1a1aa; font-size: 12px;" title="' + escapeHtml(s.source_url) + '">' + escapeHtml(s.source_url) + '</span></td>' +
+          '<td><span style="color: #334155; font-size: 12px;" title="' + escapeHtml(s.source_url) + '">' + escapeHtml(s.source_url) + '</span></td>' +
           '<td>' +
             '<div style="display: flex; align-items: center; gap: 6px;">' +
-              '<span style="font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: #71717a;">' + escapeHtml(maskedKey) + '</span>' +
-              '<button class="btn-icon-subtle" onclick="copyText(\\'' + escapeHtml(s.store_key) + '\\')">Copy</button>' +
+              '<span style="font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: #334155; background: #f1f5f9; border: 1px solid #e2e8f0; padding: 2px 6px; border-radius: 4px;">' + escapeHtml(maskedKey) + '</span>' +
+              '<button class="btn-icon-subtle" onclick="copyText(\'' + escapeHtml(s.store_key) + '\')">Copy</button>' +
             '</div>' +
           '</td>' +
           '<td>' +
             '<div class="switch-wrap">' +
               '<label class="switch">' +
-                '<input type="checkbox" ' + (isEnabled ? 'checked' : '') + ' onchange="toggleStoreStatus(\\'' + s.id + '\\', \\'' + escapeHtml(s.store_name) + '\\', this)" />' +
+                '<input type="checkbox" ' + (isEnabled ? 'checked' : '') + ' onchange="toggleStoreStatus(\'' + s.id + '\', \'' + escapeHtml(s.store_name) + '\', this)" />' +
                 '<span class="slider"></span>' +
               '</label>' +
-              '<span class="status-pill" style="font-size: 11px;">' +
+              '<span class="status-pill ' + (isEnabled ? 'active' : 'disabled') + '" style="font-size: 11px;">' +
                 '<span class="status-dot ' + (isEnabled ? 'active' : 'disabled') + '"></span>' +
                 (isEnabled ? 'Active' : 'Off') +
               '</span>' +
             '</div>' +
           '</td>' +
-          '<td style="color: #71717a; font-size: 12px;">' + escapeHtml(dateStr) + '</td>' +
+          '<td style="color: #64748b; font-size: 12px;">' + escapeHtml(dateStr) + '</td>' +
         '</tr>';
       }).join('');
     }
@@ -1438,14 +1521,14 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
     document.getElementById('confirmActionBtn').addEventListener('click', () => {
       if (pendingStoreAction) {
         const { storeId, newStatus, checkbox } = pendingStoreAction;
-        executeStatusChange(storeId, newStatus, checkbox);
         closeConfirmModal();
+        executeStatusChange(storeId, newStatus, checkbox);
       }
     });
 
     async function executeStatusChange(storeId, newStatus, checkbox) {
       try {
-        const res = await fetch('/api/admin/stores/' + storeId + '/status', {
+        const res = await fetch('/api/admin/stores/' + encodeURIComponent(storeId) + '/status', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ status: newStatus })
@@ -1453,8 +1536,13 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
         const json = await res.json();
         if (json.status === 'success') {
           checkbox.checked = (newStatus === 'enabled');
-          showToast(newStatus === 'enabled' ? 'Store enabled' : 'Store disabled');
-          loadStores();
+          const pill = checkbox.closest('.switch-wrap').querySelector('.status-pill');
+          if (pill) {
+            pill.className = 'status-pill ' + (newStatus === 'enabled' ? 'active' : 'disabled');
+            pill.innerHTML = '<span class="status-dot ' + (newStatus === 'enabled' ? 'active' : 'disabled') + '"></span>' +
+              (newStatus === 'enabled' ? 'Active' : 'Off');
+          }
+          showToast('Store status updated: ' + newStatus);
           loadStats();
         } else {
           throw new Error(json.message || 'Failed to update store');
@@ -1474,18 +1562,18 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
           const tbody = document.getElementById('auditTableBody');
           const logs = json.data || [];
           if (logs.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="5" style="text-align: center; color: #71717a; padding: 28px;">No audit records found.</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="5" style="text-align: center; color: #64748b; padding: 28px;">No audit records found.</td></tr>';
             return;
           }
           tbody.innerHTML = logs.map(l => {
             const dateStr = l.created_at ? new Date(l.created_at).toLocaleString() : 'N/A';
             const detailsStr = typeof l.details === 'object' ? JSON.stringify(l.details) : String(l.details || '');
             return '<tr>' +
-              '<td style="color: #71717a; font-size: 12px;">' + escapeHtml(dateStr) + '</td>' +
-              '<td style="color: #f4f4f5; font-weight: 500;">' + escapeHtml(l.admin_email || 'admin') + '</td>' +
-              '<td><code style="font-family: ui-monospace, Menlo, monospace; font-size: 11px; background: #09090b; padding: 2px 6px; border-radius: 4px; color: #e4e4e7;">' + escapeHtml(l.action) + '</code></td>' +
-              '<td style="font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: #a1a1aa;" title="' + escapeHtml(detailsStr) + '">' + escapeHtml(detailsStr) + '</td>' +
-              '<td style="color: #71717a; font-size: 12px;">' + escapeHtml(l.ip_address || 'local') + '</td>' +
+              '<td style="color: #64748b; font-size: 12px;">' + escapeHtml(dateStr) + '</td>' +
+              '<td style="color: #0f172a; font-weight: 500;">' + escapeHtml(l.admin_email || 'admin') + '</td>' +
+              '<td><code style="font-family: ui-monospace, Menlo, monospace; font-size: 11px; background: #f1f5f9; border: 1px solid #e2e8f0; padding: 2px 6px; border-radius: 4px; color: #0f172a;">' + escapeHtml(l.action) + '</code></td>' +
+              '<td style="font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: #475467;" title="' + escapeHtml(detailsStr) + '">' + escapeHtml(detailsStr) + '</td>' +
+              '<td style="color: #64748b; font-size: 12px;">' + escapeHtml(l.ip_address || 'local') + '</td>' +
             '</tr>';
           }).join('');
         }
@@ -1535,13 +1623,13 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
         const d = json.data;
         setupBox.className = 'setup-result ok';
         setupBox.innerHTML =
-          '<div style="font-weight: 600; margin-bottom: 6px;">Connected to ' + escapeHtml(d.shopify_shop_name) + ' (' + escapeHtml(d.shopify_currency) + ')</div>' +
-          '<div style="font-size: 12px; color: #a1a1aa; margin-bottom: 12px;">Source Catalog: ' + escapeHtml(d.source_store) + ' &bull; Domain Lock: ' + escapeHtml(d.shopify_domain || d.shopify_shop_name) + '</div>' +
-          '<div style="font-size: 12px; font-weight: 500; margin-bottom: 4px;">Store Key:</div>' +
+          '<div style="font-weight: 600; color: #065f46; margin-bottom: 6px;">Connected to ' + escapeHtml(d.shopify_shop_name) + ' (' + escapeHtml(d.shopify_currency) + ')</div>' +
+          '<div style="font-size: 12px; color: #047857; margin-bottom: 12px;">Source Catalog: ' + escapeHtml(d.source_store) + ' &bull; Domain Lock: ' + escapeHtml(d.shopify_domain || d.shopify_shop_name) + '</div>' +
+          '<div style="font-size: 12px; font-weight: 500; color: #065f46; margin-bottom: 4px;">Store Key:</div>' +
           '<div class="token-display" id="generatedKeyOut"></div>' +
           '<div style="display: flex; gap: 8px; margin-top: 14px;">' +
-            '<button type="button" class="btn-secondary" onclick="copyText(\\'' + escapeHtml(d.store_key) + '\\')">Copy Store Key</button>' +
-            '<button type="button" class="btn-primary" onclick="switchTab(\\'stores\\')">Go to Stores List</button>' +
+            '<button type="button" class="btn-secondary" onclick="copyText(\'' + escapeHtml(d.store_key) + '\')">Copy Store Key</button>' +
+            '<button type="button" class="btn-primary" onclick="switchTab(\'stores\')">Go to Stores List</button>' +
           '</div>';
 
         document.getElementById('generatedKeyOut').textContent = d.store_key;
@@ -1559,11 +1647,11 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
     // Change Password Form Submit
     document.getElementById('changePasswordForm').addEventListener('submit', async (e) => {
       e.preventDefault();
-      const cur = document.getElementById('current_password').value;
-      const n1 = document.getElementById('new_password').value;
-      const n2 = document.getElementById('confirm_password').value;
+      const curr = document.getElementById('current_password').value;
+      const next = document.getElementById('new_password').value;
+      const conf = document.getElementById('confirm_password').value;
 
-      if (n1 !== n2) {
+      if (next !== conf) {
         alert('New passwords do not match');
         return;
       }
@@ -1572,21 +1660,27 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
         const res = await fetch('/api/admin/change-password', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ current_password: cur, new_password: n1 })
+          body: JSON.stringify({ current_password: curr, new_password: next })
         });
         const json = await res.json();
         if (json.status === 'success') {
           showToast('Password updated successfully');
           document.getElementById('changePasswordForm').reset();
         } else {
-          alert('Error: ' + json.message);
+          alert('Error: ' + (json.message || 'Failed to update password'));
         }
       } catch (err) {
-        alert('Error: ' + err.message);
+        alert('Network error: ' + err.message);
       }
     });
 
-    // Initial Load
+    // Initialize Active Tab
+    const hash = window.location.hash.replace('#', '');
+    if (hash && ['dashboard', 'stores', 'setup', 'audit', 'settings'].includes(hash)) {
+      switchTab(hash);
+    } else {
+      switchTab('dashboard');
+    }
     loadStats();
     loadStores();
   </script>
