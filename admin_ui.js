@@ -605,7 +605,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
     }
     table {
       width: 100%;
-      min-width: 780px; /* Ensures all columns stay spacious and readable on any screen size */
+      min-width: 880px; /* Ensures all columns stay spacious and readable on any screen size */
       table-layout: fixed;
       border-collapse: collapse;
       font-size: 13px;
@@ -1367,11 +1367,11 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
         const res = await fetch('/api/admin/stats');
         const json = await res.json();
         if (json.status === 'success') {
-          const d = json.data;
-          document.getElementById('statUsers').textContent = d.total_users;
-          document.getElementById('statStores').textContent = d.total_stores;
-          document.getElementById('statActive').textContent = d.active_stores;
-          document.getElementById('statDisabled').textContent = d.disabled_stores;
+          const d = json.data || {};
+          document.getElementById('statUsers').textContent = d.total_users ?? 0;
+          document.getElementById('statStores').textContent = d.total_stores ?? 0;
+          document.getElementById('statActive').textContent = d.active_stores ?? 0;
+          document.getElementById('statDisabled').textContent = d.disabled_stores ?? 0;
         }
       } catch (err) {
         console.error('Failed to load stats:', err);
@@ -1385,7 +1385,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
         const res = await fetch('/api/admin/stores?status=' + encodeURIComponent(statusParam));
         const json = await res.json();
         if (json.status === 'success') {
-          storesData = json.data.stores || [];
+          storesData = (json.data && Array.isArray(json.data.stores)) ? json.data.stores : (Array.isArray(json.data) ? json.data : []);
           renderStoresTable(storesData);
           renderRecentStores(storesData.slice(0, 5));
         }
@@ -1445,13 +1445,13 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
           '<td>' +
             '<div style="display: flex; align-items: center; gap: 6px;">' +
               '<span style="font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: #334155; background: #f1f5f9; border: 1px solid #e2e8f0; padding: 2px 6px; border-radius: 4px;">' + escapeHtml(maskedKey) + '</span>' +
-              '<button class="btn-icon-subtle" onclick="copyText(\'' + escapeHtml(s.store_key) + '\')">Copy</button>' +
+              '<button class="btn-icon-subtle" data-key="' + escapeHtml(s.store_key) + '" onclick="copyText(this.dataset.key)">Copy</button>' +
             '</div>' +
           '</td>' +
           '<td>' +
             '<div class="switch-wrap">' +
               '<label class="switch">' +
-                '<input type="checkbox" ' + (isEnabled ? 'checked' : '') + ' onchange="toggleStoreStatus(\'' + s.id + '\', \'' + escapeHtml(s.store_name) + '\', this)" />' +
+                '<input type="checkbox" ' + (isEnabled ? 'checked' : '') + ' data-id="' + escapeHtml(s.id) + '" data-name="' + escapeHtml(s.store_name) + '" onchange="toggleStoreStatus(this.dataset.id, this.dataset.name, this)" />' +
                 '<span class="slider"></span>' +
               '</label>' +
               '<span class="status-pill ' + (isEnabled ? 'active' : 'disabled') + '" style="font-size: 11px;">' +
@@ -1560,7 +1560,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
         const json = await res.json();
         if (json.status === 'success') {
           const tbody = document.getElementById('auditTableBody');
-          const logs = json.data || [];
+          const logs = Array.isArray(json.data) ? json.data : (json.data && Array.isArray(json.data.logs) ? json.data.logs : []);
           if (logs.length === 0) {
             tbody.innerHTML = '<tr><td colspan="5" style="text-align: center; color: #64748b; padding: 28px;">No audit records found.</td></tr>';
             return;
@@ -1628,8 +1628,8 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
           '<div style="font-size: 12px; font-weight: 500; color: #065f46; margin-bottom: 4px;">Store Key:</div>' +
           '<div class="token-display" id="generatedKeyOut"></div>' +
           '<div style="display: flex; gap: 8px; margin-top: 14px;">' +
-            '<button type="button" class="btn-secondary" onclick="copyText(\'' + escapeHtml(d.store_key) + '\')">Copy Store Key</button>' +
-            '<button type="button" class="btn-primary" onclick="switchTab(\'stores\')">Go to Stores List</button>' +
+            '<button type="button" class="btn-secondary" data-key="' + escapeHtml(d.store_key) + '" onclick="copyText(this.dataset.key)">Copy Store Key</button>' +
+            '<button type="button" class="btn-primary" data-tab="stores" onclick="switchTab(this.dataset.tab)">Go to Stores List</button>' +
           '</div>';
 
         document.getElementById('generatedKeyOut').textContent = d.store_key;
