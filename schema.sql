@@ -38,31 +38,16 @@ CREATE TABLE IF NOT EXISTS public.stores (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 4. Audit Logs Table (Admin Actions Tracking)
-CREATE TABLE IF NOT EXISTS public.audit_logs (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    admin_id UUID REFERENCES public.admins(id) ON DELETE SET NULL,
-    admin_email TEXT,
-    action TEXT NOT NULL,
-    target_type TEXT NOT NULL,
-    target_id TEXT,
-    details JSONB DEFAULT '{}'::jsonb,
-    ip_address TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
 -- Indexes for performance
 CREATE INDEX IF NOT EXISTS idx_stores_shopify_domain ON public.stores (shopify_domain);
 CREATE INDEX IF NOT EXISTS idx_stores_status ON public.stores (status);
 CREATE INDEX IF NOT EXISTS idx_stores_user_id ON public.stores (user_id);
 CREATE INDEX IF NOT EXISTS idx_users_email ON public.users (email);
-CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON public.audit_logs (created_at DESC);
 
 -- Enable Row Level Security (RLS)
 ALTER TABLE public.admins ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.stores ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;
 
 -- Service Role policies (allows full access to our backend using the secret service_role key)
 DROP POLICY IF EXISTS "Service role full access on admins" ON public.admins;
@@ -73,9 +58,6 @@ CREATE POLICY "Service role full access on users" ON public.users FOR ALL USING 
 
 DROP POLICY IF EXISTS "Service role full access on stores" ON public.stores;
 CREATE POLICY "Service role full access on stores" ON public.stores FOR ALL USING (true);
-
-DROP POLICY IF EXISTS "Service role full access on audit_logs" ON public.audit_logs;
-CREATE POLICY "Service role full access on audit_logs" ON public.audit_logs FOR ALL USING (true);
 
 -- Explicitly Grant Privileges to Supabase API Roles (service_role, anon, authenticated)
 GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;

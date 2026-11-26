@@ -989,16 +989,6 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
           </a>
         </li>
         <li>
-          <a class="nav-item" data-tab="audit">
-            <span class="nav-icon">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/>
-              </svg>
-            </span>
-            Audit Logs
-          </a>
-        </li>
-        <li>
           <a class="nav-item" data-tab="settings">
             <span class="nav-icon">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1207,36 +1197,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
           </div>
         </section>
 
-        <!-- TAB 4: AUDIT LOGS -->
-        <section id="tab-audit" class="tab-content">
-          <div class="panel">
-            <div class="panel-header">
-              <div>
-                <div class="panel-title">Audit Logs</div>
-                <div class="panel-sub">Immutable record of security-sensitive administrative operations.</div>
-              </div>
-              <button class="btn-secondary" onclick="loadAuditLogs()">Refresh</button>
-            </div>
-            <div class="table-container">
-              <table>
-                <thead>
-                  <tr>
-                    <th style="width: 180px; min-width: 150px;">Timestamp</th>
-                    <th style="width: 200px; min-width: 160px;">Admin</th>
-                    <th style="width: 160px; min-width: 140px;">Action</th>
-                    <th style="width: 280px; min-width: 220px;">Details</th>
-                    <th style="width: 120px; min-width: 100px;">IP</th>
-                  </tr>
-                </thead>
-                <tbody id="auditTableBody">
-                  <tr><td colspan="5" style="text-align: center; color: #64748b; padding: 28px;">Loading logs...</td></tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </section>
-
-        <!-- TAB 5: SETTINGS -->
+        <!-- TAB 4: SETTINGS -->
         <section id="tab-settings" class="tab-content">
           <div class="panel" style="max-width: 540px; margin-bottom: 20px;">
             <div class="panel-header">
@@ -1343,14 +1304,12 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
         dashboard: 'Dashboard',
         stores: 'Users & Stores',
         setup: 'Setup Wizard',
-        audit: 'Audit Logs',
         settings: 'Settings'
       };
       document.getElementById('pageHeading').textContent = titles[tabId] || 'Admin';
 
       if (tabId === 'dashboard') loadStats();
       if (tabId === 'stores') loadStores();
-      if (tabId === 'audit') loadAuditLogs();
     }
 
     document.querySelectorAll('.nav-item').forEach(el => {
@@ -1553,35 +1512,6 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       }
     }
 
-    // Load Audit Logs
-    async function loadAuditLogs() {
-      try {
-        const res = await fetch('/api/admin/audit-logs');
-        const json = await res.json();
-        if (json.status === 'success') {
-          const tbody = document.getElementById('auditTableBody');
-          const logs = Array.isArray(json.data) ? json.data : (json.data && Array.isArray(json.data.logs) ? json.data.logs : []);
-          if (logs.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="5" style="text-align: center; color: #64748b; padding: 28px;">No audit records found.</td></tr>';
-            return;
-          }
-          tbody.innerHTML = logs.map(l => {
-            const dateStr = l.created_at ? new Date(l.created_at).toLocaleString() : 'N/A';
-            const detailsStr = typeof l.details === 'object' ? JSON.stringify(l.details) : String(l.details || '');
-            return '<tr>' +
-              '<td style="color: #64748b; font-size: 12px;">' + escapeHtml(dateStr) + '</td>' +
-              '<td style="color: #0f172a; font-weight: 500;">' + escapeHtml(l.admin_email || 'admin') + '</td>' +
-              '<td><code style="font-family: ui-monospace, Menlo, monospace; font-size: 11px; background: #f1f5f9; border: 1px solid #e2e8f0; padding: 2px 6px; border-radius: 4px; color: #0f172a;">' + escapeHtml(l.action) + '</code></td>' +
-              '<td style="font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: #475467;" title="' + escapeHtml(detailsStr) + '">' + escapeHtml(detailsStr) + '</td>' +
-              '<td style="color: #64748b; font-size: 12px;">' + escapeHtml(l.ip_address || 'local') + '</td>' +
-            '</tr>';
-          }).join('');
-        }
-      } catch (err) {
-        console.error('Failed to load audit logs:', err);
-      }
-    }
-
     // Integrated Setup Form Submit
     const setupForm = document.getElementById('adminSetupForm');
     const setupBtn = document.getElementById('setupSubmitBtn');
@@ -1676,7 +1606,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
 
     // Initialize Active Tab
     const hash = window.location.hash.replace('#', '');
-    if (hash && ['dashboard', 'stores', 'setup', 'audit', 'settings'].includes(hash)) {
+    if (hash && ['dashboard', 'stores', 'setup', 'settings'].includes(hash)) {
       switchTab(hash);
     } else {
       switchTab('dashboard');

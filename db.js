@@ -49,8 +49,7 @@ const storeStatusCache = new Map();
 let localDbState = {
     admins: [],
     users: [],
-    stores: [],
-    audit_logs: []
+    stores: []
 };
 
 function ensureLocalDb() {
@@ -245,54 +244,6 @@ async function updateAdminPassword(adminId, newPassword) {
 }
 
 /**
- * Audit Logging
- */
-async function logAudit({ admin_id, admin_email, action, target_type, target_id, details, ip_address }) {
-    const logItem = {
-        id: crypto.randomUUID(),
-        admin_id: admin_id || null,
-        admin_email: admin_email || 'system',
-        action: String(action),
-        target_type: String(target_type),
-        target_id: target_id ? String(target_id) : null,
-        details: details || {},
-        ip_address: ip_address || null,
-        created_at: new Date().toISOString()
-    };
-
-    const hasSupabase = await isSupabaseAvailable();
-    if (hasSupabase) {
-        try {
-            await supabaseRequest('audit_logs', { method: 'POST', body: logItem });
-            return logItem;
-        } catch (e) {
-            console.error('[Database] logAudit Supabase error:', e.message);
-        }
-    }
-
-    const db = ensureLocalDb();
-    db.audit_logs.unshift(logItem);
-    if (db.audit_logs.length > 500) db.audit_logs.pop(); // keep recent 500
-    saveLocalDb();
-    return logItem;
-}
-
-async function listAuditLogs(limit = 50) {
-    const hasSupabase = await isSupabaseAvailable();
-    if (hasSupabase) {
-        try {
-            const { data } = await supabaseRequest(`audit_logs?order=created_at.desc&limit=${limit}`);
-            return data || [];
-        } catch (e) {
-            console.error('[Database] listAuditLogs Supabase error:', e.message);
-        }
-    }
-
-    const db = ensureLocalDb();
-    return (db.audit_logs || []).slice(0, limit);
-}
-
-/**
  * Store Management & Users
  */
 function canonicalDomain(domain) {
@@ -432,13 +383,12 @@ async function listUsersAndStores({ search = '', status = 'all', page = 1, limit
     };
 }
 
-async function updateStoreStatus(storeId, newStatus, adminInfo, reason = '') {
+async function updateStoreStatus(storeId, newStatus) {
     if (!['enabled', 'disabled'].includes(newStatus)) {
         throw new Error('Invalid status. Must be "enabled" or "disabled"');
     }
 
     let affectedDomain = null;
-    let storeName = '';
     const hasSupabase = await isSupabaseAvailable();
 
     if (hasSupabase) {
@@ -449,7 +399,6 @@ async function updateStoreStatus(storeId, newStatus, adminInfo, reason = '') {
             });
             if (data && data.length > 0) {
                 affectedDomain = data[0].shopify_domain;
-                storeName = data[0].store_name;
             }
         } catch (e) {
             console.error('[Database] updateStoreStatus Supabase error:', e.message);
@@ -464,7 +413,6 @@ async function updateStoreStatus(storeId, newStatus, adminInfo, reason = '') {
         store.status = newStatus;
         store.updated_at = new Date().toISOString();
         affectedDomain = store.shopify_domain;
-        storeName = store.store_name;
         saveLocalDb();
     }
 
@@ -473,21 +421,10 @@ async function updateStoreStatus(storeId, newStatus, adminInfo, reason = '') {
         invalidateStoreStatusCache(affectedDomain);
     }
 
-    // Log the sensitive action
-    await logAudit({
-        admin_id: adminInfo?.id,
-        admin_email: adminInfo?.email,
-        action: newStatus === 'enabled' ? 'STORE_ENABLE' : 'STORE_DISABLE',
-        target_type: 'store',
-        target_id: storeId,
-        details: { store_name: storeName, shopify_domain: affectedDomain, reason },
-        ip_address: adminInfo?.ip
-    });
-
     return { store_id: storeId, status: newStatus, domain: affectedDomain };
 }
 
-async function saveStoreSetup({ store_name, shopify_domain, source_url, store_key, user_name, user_email, user_phone, details = {}, adminInfo = {} }) {
+async function saveStoreSetup({ store_name, shopify_domain, source_url, store_key, user_name, user_email, user_phone, details = {} }) {
     const cleanDomain = canonicalDomain(shopify_domain);
     const hasSupabase = await isSupabaseAvailable();
 
@@ -591,16 +528,6 @@ async function saveStoreSetup({ store_name, shopify_domain, source_url, store_ke
 
     invalidateStoreStatusCache(cleanDomain);
 
-    await logAudit({
-        admin_id: adminInfo?.id,
-        admin_email: adminInfo?.email,
-        action: 'STORE_SETUP',
-        target_type: 'store',
-        target_id: storeId,
-        details: { store_name, shopify_domain: cleanDomain, source_url },
-        ip_address: adminInfo?.ip
-    });
-
     return { store_id: storeId, domain: cleanDomain, status: 'enabled' };
 }
 
@@ -653,8 +580,6 @@ module.exports = {
     updateStoreStatus,
     saveStoreSetup,
     getDashboardStats,
-    logAudit,
-    listAuditLogs,
     canonicalDomain,
     isSupabaseAvailable
 };

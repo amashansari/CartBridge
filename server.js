@@ -308,14 +308,6 @@ const server = http.createServer(async (req, res) => {
             const isValid = adminUser && db.verifyPassword(password, adminUser.password_hash);
 
             if (!isValid) {
-                await db.logAudit({
-                    admin_email: email,
-                    action: 'ADMIN_LOGIN_FAILED',
-                    target_type: 'admin',
-                    target_id: null,
-                    details: { reason: 'Invalid credentials' },
-                    ip_address: getClientIp(req)
-                });
                 const isJson = (req.headers['accept'] || '').includes('application/json');
                 if (isJson) {
                     return sendJson(res, 401, { status: 'error', message: 'Invalid admin email or password' });
@@ -326,16 +318,6 @@ const server = http.createServer(async (req, res) => {
             const isHttps = req.headers['x-forwarded-proto'] === 'https' || req.connection?.encrypted;
             const token = auth.sealAdminSession({ id: adminUser.id, email: adminUser.email, role: adminUser.role });
             const cookie = auth.buildAdminSessionCookie(token, isHttps);
-
-            await db.logAudit({
-                admin_id: adminUser.id,
-                admin_email: adminUser.email,
-                action: 'ADMIN_LOGIN_SUCCESS',
-                target_type: 'admin',
-                target_id: adminUser.id,
-                details: { role: adminUser.role },
-                ip_address: getClientIp(req)
-            });
 
             const isJson = (req.headers['accept'] || '').includes('application/json');
             if (isJson) {
@@ -397,21 +379,8 @@ const server = http.createServer(async (req, res) => {
             if (!admin) return;
             const storeId = storeStatusMatch[1];
             const newStatus = body.status;
-            const reason = body.reason || '';
-            const result = await db.updateStoreStatus(storeId, newStatus, {
-                id: admin.id,
-                email: admin.email,
-                ip: getClientIp(req)
-            }, reason);
+            const result = await db.updateStoreStatus(storeId, newStatus);
             return sendJson(res, 200, { status: 'success', data: result });
-        }
-
-        // Admin API: Audit Logs
-        if (pathname === '/api/admin/audit-logs' && req.method === 'GET') {
-            const admin = requireAdmin(req, res);
-            if (!admin) return;
-            const logs = await db.listAuditLogs(50);
-            return sendJson(res, 200, { status: 'success', data: logs });
         }
 
         // Admin API: Change Password
@@ -428,14 +397,6 @@ const server = http.createServer(async (req, res) => {
                 throw new HttpError(401, 'Current password is incorrect');
             }
             await db.updateAdminPassword(admin.id, newPass);
-            await db.logAudit({
-                admin_id: admin.id,
-                admin_email: admin.email,
-                action: 'ADMIN_PASSWORD_CHANGED',
-                target_type: 'admin',
-                target_id: admin.id,
-                ip_address: getClientIp(req)
-            });
             return sendJson(res, 200, { status: 'success', message: 'Password updated successfully' });
         }
 
@@ -485,11 +446,6 @@ const server = http.createServer(async (req, res) => {
                     categories_found: result.categories_found,
                     webhook_status: result.webhook_status,
                     missing_scopes: result.missing_scopes
-                },
-                adminInfo: {
-                    id: admin.id,
-                    email: admin.email,
-                    ip: getClientIp(req)
                 }
             });
 
