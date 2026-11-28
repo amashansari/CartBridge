@@ -224,16 +224,16 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
     .app-layout {
       display: flex;
       height: 100vh;
-      width: 100vw;
+      width: 100%;
       overflow: hidden;
       background: #f8fafc;
     }
 
     /* Sidebar */
     .sidebar {
-      width: 240px;
-      min-width: 240px;
-      max-width: 240px;
+      width: 220px;
+      min-width: 220px;
+      max-width: 220px;
       background: #ffffff;
       border-right: 1px solid #e2e8f0;
       display: flex;
@@ -396,7 +396,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
     .topbar {
       height: 56px;
       border-bottom: 1px solid #e2e8f0;
-      padding: 0 28px;
+      padding: 0 22px;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -434,7 +434,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       flex: 1;
       overflow-y: auto;
       overflow-x: hidden;
-      padding: 28px;
+      padding: 22px;
       min-width: 0;
     }
 
@@ -605,15 +605,16 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
     }
     table {
       width: 100%;
-      min-width: 880px; /* Ensures all columns stay spacious and readable on any screen size */
       table-layout: fixed;
       border-collapse: collapse;
       font-size: 13px;
       text-align: left;
     }
+    .recent-table { min-width: 640px; }
+    .stores-table { min-width: 920px; }
     thead th {
       height: 38px;
-      padding: 0 16px;
+      padding: 0 12px;
       background: #f8fafc;
       color: #475467;
       font-size: 11px;
@@ -622,6 +623,8 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       letter-spacing: 0.04em;
       border-bottom: 1px solid #e2e8f0;
       white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     tbody tr {
       border-bottom: 1px solid #f1f5f9;
@@ -630,10 +633,12 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
     tbody tr:last-child { border-bottom: none; }
     tbody tr:hover { background: #f8fafc; }
     tbody td {
-      padding: 12px 16px;
+      padding: 12px 12px;
       color: #334155;
       vertical-align: middle;
       white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     /* Status Pills */
@@ -668,7 +673,8 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
     .switch-wrap {
       display: inline-flex;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
+      max-width: 100%;
     }
     .switch {
       position: relative;
@@ -723,6 +729,26 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
     .btn-icon-subtle:hover {
       background: #f1f5f9;
       border-color: #94a3b8;
+    }
+    .btn-danger-subtle {
+      background: #ffffff;
+      border: 1px solid #fecaca;
+      color: #dc2626;
+      height: 26px;
+      padding: 0 10px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      transition: all 0.12s;
+    }
+    .btn-danger-subtle:hover {
+      background: #fef2f2;
+      border-color: #f87171;
+      color: #b91c1c;
     }
     .btn-secondary {
       height: 32px;
@@ -817,11 +843,13 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       line-height: 1.5;
     }
     .setup-result.ok {
+      display: block;
       background: #ecfdf5;
       border: 1px solid #a7f3d0;
       color: #065f46;
     }
     .setup-result.err {
+      display: block;
       background: #fef2f2;
       border: 1px solid #fecaca;
       color: #b91c1c;
@@ -894,10 +922,35 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
 
     /* Responsive adjustments */
     @media (max-width: 1024px) {
+      .sidebar {
+        width: 196px;
+        min-width: 196px;
+        max-width: 196px;
+      }
+      .topbar { padding: 0 18px; }
+      .content-scrollable { padding: 18px; }
       .stats-row { grid-template-columns: repeat(2, 1fr); }
     }
     @media (max-width: 768px) {
-      .app-layout { flex-direction: column; }
+      html, body {
+        height: auto;
+        min-height: 100%;
+        overflow-x: hidden;
+        overflow-y: auto;
+      }
+      .app-layout {
+        flex-direction: column;
+        height: auto;
+        min-height: 100vh;
+        overflow: visible;
+      }
+      .main-viewport {
+        overflow: visible;
+      }
+      .content-scrollable {
+        overflow: visible;
+        padding: 14px;
+      }
       .sidebar {
         width: 100%;
         min-width: 100%;
@@ -906,32 +959,47 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
         border-right: none;
         border-bottom: 1px solid #e2e8f0;
       }
+      .sidebar-header {
+        height: 48px;
+        padding: 0 14px;
+      }
       .nav-menu {
         display: flex;
-        overflow-x: auto;
-        padding: 6px 8px;
+        flex-wrap: wrap;
+        padding: 6px 10px;
         gap: 4px;
-        scrollbar-width: none;
-        -ms-overflow-style: none;
       }
-      .nav-menu::-webkit-scrollbar { display: none; }
       .nav-menu li { margin-bottom: 0; flex-shrink: 0; }
-      .nav-item { padding: 6px 10px; font-size: 12px; white-space: nowrap; }
+      .nav-item { padding: 6px 8px; gap: 6px; font-size: 12px; white-space: nowrap; }
       .sidebar-footer { padding: 8px 14px; }
       .topbar {
-        padding: 10px 16px;
+        padding: 10px 14px;
         height: auto;
-        min-height: 52px;
+        min-height: 50px;
         flex-wrap: wrap;
         gap: 10px;
       }
+      .panel-header { padding: 14px 16px; }
       .toolbar-row { padding: 12px 14px; gap: 10px; }
       .search-input-wrap { width: 100%; }
       .segmented-control { width: 100%; }
       .segmented-control .seg-btn { flex: 1; text-align: center; }
-      .stats-row { grid-template-columns: 1fr; }
+      .form-container { padding: 18px 16px; }
+      .stats-row { grid-template-columns: repeat(2, 1fr); gap: 10px; }
       .grid-2col { grid-template-columns: 1fr; }
-      .content-scrollable { padding: 14px; }
+    }
+    @media (max-width: 480px) {
+      .stats-row { grid-template-columns: 1fr; }
+      .kpi-value { font-size: 22px; }
+      .modal-box { padding: 18px; }
+      .modal-actions { flex-direction: column-reverse; }
+      .modal-actions button { width: 100%; }
+      #toast {
+        left: 14px;
+        right: 14px;
+        bottom: 14px;
+        text-align: center;
+      }
     }
   </style>
 </head>
@@ -1069,13 +1137,13 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
               <button class="btn-secondary" onclick="switchTab('stores')">View All &rarr;</button>
             </div>
             <div class="table-container">
-              <table>
+              <table class="recent-table">
                 <thead>
                   <tr>
-                    <th style="width: 260px; min-width: 220px;">Store &amp; Shopify Domain</th>
-                    <th style="width: 260px; min-width: 200px;">Source Catalog</th>
-                    <th style="width: 130px; min-width: 120px;">Status</th>
-                    <th style="width: 130px; min-width: 120px;">Connected</th>
+                    <th style="width: 32%;">Store &amp; Shopify Domain</th>
+                    <th style="width: 34%;">Source Catalog</th>
+                    <th style="width: 16%;">Status</th>
+                    <th style="width: 18%;">Connected</th>
                   </tr>
                 </thead>
                 <tbody id="recentStoresTable">
@@ -1112,19 +1180,20 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
             </div>
 
             <div class="table-container">
-              <table>
+              <table class="stores-table">
                 <thead>
                   <tr>
-                    <th style="width: 220px; min-width: 180px;">Store &amp; Domain</th>
-                    <th style="width: 170px; min-width: 150px;">Merchant</th>
-                    <th style="width: 200px; min-width: 160px;">Source Catalog</th>
-                    <th style="width: 180px; min-width: 150px;">Store Key</th>
-                    <th style="width: 110px; min-width: 100px;">Access</th>
-                    <th style="width: 110px; min-width: 100px;">Created</th>
+                    <th style="width: 165px;">Store &amp; Domain</th>
+                    <th style="width: 145px;">Merchant</th>
+                    <th style="width: 150px;">Source Catalog</th>
+                    <th style="width: 175px;">Store Key</th>
+                    <th style="width: 130px;">Access</th>
+                    <th style="width: 92px;">Created</th>
+                    <th style="width: 78px; text-align: right;">Actions</th>
                   </tr>
                 </thead>
                 <tbody id="storesTableBody">
-                  <tr><td colspan="6" style="text-align: center; color: #64748b; padding: 32px;">Loading stores...</td></tr>
+                  <tr><td colspan="7" style="text-align: center; color: #64748b; padding: 32px;">Loading stores...</td></tr>
                 </tbody>
               </table>
             </div>
@@ -1365,9 +1434,9 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
         return '<tr>' +
           '<td>' +
             '<div style="font-weight: 600; color: #0f172a; overflow: hidden; text-overflow: ellipsis;">' + escapeHtml(s.store_name) + '</div>' +
-            '<div style="font-size: 11px; color: #64748b; margin-top: 2px;"><a href="https://' + escapeHtml(s.shopify_domain) + '" target="_blank" style="color: #64748b; text-decoration: none;">' + escapeHtml(s.shopify_domain) + ' &nearr;</a></div>' +
+            '<div style="font-size: 11px; color: #64748b; margin-top: 2px; overflow: hidden; text-overflow: ellipsis;"><a href="https://' + escapeHtml(s.shopify_domain) + '" target="_blank" style="color: #64748b; text-decoration: none;">' + escapeHtml(s.shopify_domain) + ' &nearr;</a></div>' +
           '</td>' +
-          '<td><span style="color: #334155; font-size: 12px;">' + escapeHtml(s.source_url) + '</span></td>' +
+          '<td><div style="color: #334155; font-size: 12px; overflow: hidden; text-overflow: ellipsis;" title="' + escapeHtml(s.source_url) + '">' + escapeHtml(s.source_url) + '</div></td>' +
           '<td>' +
             '<span class="status-pill ' + (isEnabled ? 'active' : 'disabled') + '">' +
               '<span class="status-dot ' + (isEnabled ? 'active' : 'disabled') + '"></span>' +
@@ -1382,29 +1451,29 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
     function renderStoresTable(list) {
       const tbody = document.getElementById('storesTableBody');
       if (!list || list.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="6" style="text-align: center; color: #64748b; padding: 32px;">No stores found matching your criteria.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="7" style="text-align: center; color: #64748b; padding: 32px;">No stores found matching your criteria.</td></tr>';
         return;
       }
 
       tbody.innerHTML = list.map(s => {
         const isEnabled = s.status === 'enabled';
         const dateStr = s.created_at ? new Date(s.created_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : 'N/A';
-        const maskedKey = s.store_key ? (s.store_key.substring(0, 14) + '...' + s.store_key.slice(-6)) : 'N/A';
+        const maskedKey = s.store_key ? (s.store_key.substring(0, 10) + '...' + s.store_key.slice(-4)) : 'N/A';
 
         return '<tr>' +
           '<td>' +
-            '<div style="font-weight: 600; color: #0f172a; overflow: hidden; text-overflow: ellipsis;">' + escapeHtml(s.store_name) + '</div>' +
-            '<div style="font-size: 11px; color: #64748b; margin-top: 2px; overflow: hidden; text-overflow: ellipsis;"><a href="https://' + escapeHtml(s.shopify_domain) + '" target="_blank" style="color: #64748b; text-decoration: none;">' + escapeHtml(s.shopify_domain) + ' &nearr;</a></div>' +
+            '<div style="font-weight: 600; color: #0f172a; overflow: hidden; text-overflow: ellipsis;" title="' + escapeHtml(s.store_name) + '">' + escapeHtml(s.store_name) + '</div>' +
+            '<div style="font-size: 11px; color: #64748b; margin-top: 2px; overflow: hidden; text-overflow: ellipsis;"><a href="https://' + escapeHtml(s.shopify_domain) + '" target="_blank" style="color: #64748b; text-decoration: none;" title="' + escapeHtml(s.shopify_domain) + '">' + escapeHtml(s.shopify_domain) + ' &nearr;</a></div>' +
           '</td>' +
           '<td>' +
-            '<div style="color: #0f172a; font-weight: 500; overflow: hidden; text-overflow: ellipsis;">' + escapeHtml(s.user_name || 'N/A') + '</div>' +
-            '<div style="font-size: 11px; color: #64748b; margin-top: 2px; overflow: hidden; text-overflow: ellipsis;">' + escapeHtml(s.user_email || 'N/A') + '</div>' +
+            '<div style="color: #0f172a; font-weight: 500; overflow: hidden; text-overflow: ellipsis;" title="' + escapeHtml(s.user_name || 'N/A') + '">' + escapeHtml(s.user_name || 'N/A') + '</div>' +
+            '<div style="font-size: 11px; color: #64748b; margin-top: 2px; overflow: hidden; text-overflow: ellipsis;" title="' + escapeHtml(s.user_email || 'N/A') + '">' + escapeHtml(s.user_email || 'N/A') + '</div>' +
           '</td>' +
-          '<td><span style="color: #334155; font-size: 12px;" title="' + escapeHtml(s.source_url) + '">' + escapeHtml(s.source_url) + '</span></td>' +
+          '<td><div style="color: #334155; font-size: 12px; overflow: hidden; text-overflow: ellipsis;" title="' + escapeHtml(s.source_url) + '">' + escapeHtml(s.source_url) + '</div></td>' +
           '<td>' +
-            '<div style="display: flex; align-items: center; gap: 6px;">' +
-              '<span style="font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: #334155; background: #f1f5f9; border: 1px solid #e2e8f0; padding: 2px 6px; border-radius: 4px;">' + escapeHtml(maskedKey) + '</span>' +
-              '<button class="btn-icon-subtle" data-key="' + escapeHtml(s.store_key) + '" onclick="copyText(this.dataset.key)">Copy</button>' +
+            '<div style="display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%;">' +
+              '<span style="font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: #334155; background: #f1f5f9; border: 1px solid #e2e8f0; padding: 2px 6px; border-radius: 4px; min-width: 0; overflow: hidden; text-overflow: ellipsis;" title="' + escapeHtml(s.store_key || '') + '">' + escapeHtml(maskedKey) + '</span>' +
+              '<button class="btn-icon-subtle" style="flex-shrink: 0;" data-key="' + escapeHtml(s.store_key) + '" onclick="copyText(this.dataset.key)">Copy</button>' +
             '</div>' +
           '</td>' +
           '<td>' +
@@ -1420,6 +1489,9 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
             '</div>' +
           '</td>' +
           '<td style="color: #64748b; font-size: 12px;">' + escapeHtml(dateStr) + '</td>' +
+          '<td style="text-align: right;">' +
+            '<button class="btn-danger-subtle" data-id="' + escapeHtml(s.id) + '" data-name="' + escapeHtml(s.store_name) + '" data-domain="' + escapeHtml(s.shopify_domain) + '" onclick="confirmDeleteStore(this.dataset.id, this.dataset.name, this.dataset.domain)">Delete</button>' +
+          '</td>' +
         '</tr>';
       }).join('');
     }
@@ -1460,7 +1532,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       if (!willEnable) {
         // Disabling requires confirmation
         checkbox.checked = true; // revert UI until confirmed
-        pendingStoreAction = { storeId, newStatus: 'disabled', checkbox };
+        pendingStoreAction = { type: 'status', storeId, newStatus: 'disabled', checkbox };
         document.getElementById('modalTitle').textContent = 'Disable Store Access';
         document.getElementById('modalDesc').textContent =
           'Are you sure you want to disable "' + storeName + '"? Regular visitors and shoppers on Shopify will immediately be blocked with HTTP 403 Forbidden until re-enabled.';
@@ -1472,6 +1544,16 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       }
     }
 
+    // Delete Store & Permanently Revoke Key
+    function confirmDeleteStore(storeId, storeName, shopifyDomain) {
+      pendingStoreAction = { type: 'delete', storeId, storeName, shopifyDomain };
+      document.getElementById('modalTitle').textContent = 'Delete Store & Disable Key';
+      document.getElementById('modalDesc').textContent =
+        'Are you sure you want to permanently delete "' + storeName + '" (' + shopifyDomain + ')? Its store key will be permanently disabled immediately and can never be reused.';
+      document.getElementById('confirmActionBtn').textContent = 'Delete Permanently';
+      document.getElementById('confirmModal').classList.add('active');
+    }
+
     function closeConfirmModal() {
       document.getElementById('confirmModal').classList.remove('active');
       pendingStoreAction = null;
@@ -1479,11 +1561,32 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
 
     document.getElementById('confirmActionBtn').addEventListener('click', () => {
       if (pendingStoreAction) {
-        const { storeId, newStatus, checkbox } = pendingStoreAction;
+        const action = pendingStoreAction;
         closeConfirmModal();
-        executeStatusChange(storeId, newStatus, checkbox);
+        if (action.type === 'delete') {
+          executeDeleteStore(action.storeId);
+        } else {
+          executeStatusChange(action.storeId, action.newStatus, action.checkbox);
+        }
       }
     });
+
+    async function executeDeleteStore(storeId) {
+      try {
+        const res = await fetch('/api/admin/stores/' + encodeURIComponent(storeId), {
+          method: 'DELETE'
+        });
+        const json = await res.json();
+        if (!res.ok || json.status !== 'success') {
+          throw new Error(json.message || 'Failed to delete store');
+        }
+        showToast('Store deleted and key permanently disabled');
+        loadStats();
+        loadStores();
+      } catch (err) {
+        alert('Error: ' + err.message);
+      }
+    }
 
     async function executeStatusChange(storeId, newStatus, checkbox) {
       try {
@@ -1557,7 +1660,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
           '<div style="font-size: 12px; color: #047857; margin-bottom: 12px;">Source Catalog: ' + escapeHtml(d.source_store) + ' &bull; Domain Lock: ' + escapeHtml(d.shopify_domain || d.shopify_shop_name) + '</div>' +
           '<div style="font-size: 12px; font-weight: 500; color: #065f46; margin-bottom: 4px;">Store Key:</div>' +
           '<div class="token-display" id="generatedKeyOut"></div>' +
-          '<div style="display: flex; gap: 8px; margin-top: 14px;">' +
+          '<div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px;">' +
             '<button type="button" class="btn-secondary" data-key="' + escapeHtml(d.store_key) + '" onclick="copyText(this.dataset.key)">Copy Store Key</button>' +
             '<button type="button" class="btn-primary" data-tab="stores" onclick="switchTab(this.dataset.tab)">Go to Stores List</button>' +
           '</div>';

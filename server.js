@@ -66,7 +66,8 @@ const {
 const {
     createShopifyDraftCheckout,
     handleShopifyOrderWebhook,
-    verifyMerchantSetupAndGenerateKey
+    verifyMerchantSetupAndGenerateKey,
+    removeShopifyWebhooksBestEffort
 } = require('./shopify_bridge');
 const { renderSetupPage } = require('./setup_ui');
 const db = require('./db');
@@ -182,34 +183,35 @@ function parseRequestBody(req, rawBuf) {
 }
 
 /**
- * Resolves source store URL from query, store_key, body, header, or default.
- * Enforces store active/disabled status.
+ * Resolves merchant config from query, store_key, body, or headers and enforces active & non-revoked access.
  */
-async function resolveStoreUrl(req, query, body = {}) {
+async function resolveActiveMerchant(req, query, body = {}) {
     const merchant = resolveMerchantConfig({ query, headers: req.headers, body });
     const targetDomain = merchant.shopify_store || query.shop || req.headers['x-shopify-domain'] || req.headers['x-shopify-shop-domain'] || '';
-    if (targetDomain) {
-        const active = await db.isStoreEnabled(targetDomain);
-        if (!active) {
-            throw new HttpError(403, 'This store has been suspended or disabled by the administrator. Please contact support.', { code: 'STORE_DISABLED' });
+    if (targetDomain || merchant.store_key) {
+        const access = await db.verifyStoreAccess(targetDomain, merchant.store_key);
+        if (!access.allowed) {
+            throw new HttpError(403, access.message || 'This store has been suspended or disabled by the administrator.', { code: access.code || 'STORE_DISABLED' });
         }
     }
+    return merchant;
+}
+
+/**
+ * Resolves source store URL from query, store_key, body, header, or default.
+ * Enforces store active/disabled status and key revocation.
+ */
+async function resolveStoreUrl(req, query, body = {}) {
+    const merchant = await resolveActiveMerchant(req, query, body);
     return merchant.source_url;
 }
 
 /**
  * Resolves both merchant config (for Shopify Draft Orders) and shopper session context.
- * Enforces store active/disabled status.
+ * Enforces store active/disabled status and key revocation.
  */
 async function resolveShopperAndMerchant(req, query, body = {}) {
-    const merchant = resolveMerchantConfig({ query, headers: req.headers, body });
-    const targetDomain = merchant.shopify_store || query.shop || req.headers['x-shopify-domain'] || req.headers['x-shopify-shop-domain'] || '';
-    if (targetDomain) {
-        const active = await db.isStoreEnabled(targetDomain);
-        if (!active) {
-            throw new HttpError(403, 'This store has been suspended or disabled by the administrator. Please contact support.', { code: 'STORE_DISABLED' });
-        }
-    }
+    const merchant = await resolveActiveMerchant(req, query, body);
     const rawSession = extractRawSessionToken(req, body, query);
     const session = buildSessionContext({
         sessionToken: rawSession,
@@ -380,6 +382,21 @@ const server = http.createServer(async (req, res) => {
             const storeId = storeStatusMatch[1];
             const newStatus = body.status;
             const result = await db.updateStoreStatus(storeId, newStatus);
+            return sendJson(res, 200, { status: 'success', data: result });
+        }
+
+        // Admin API: Delete Store & Permanently Revoke Store Key
+        const storeDeleteMatch = pathname.match(/^\/api\/admin\/stores\/([a-zA-Z0-9_\-]+)$/);
+        if (storeDeleteMatch && req.method === 'DELETE') {
+            const admin = requireAdmin(req, res);
+            if (!admin) return;
+            const storeId = storeDeleteMatch[1];
+            const existing = await db.getStoreById(storeId);
+            if (!existing) {
+                throw new HttpError(404, 'Store not found');
+            }
+            await removeShopifyWebhooksBestEffort(existing.store_key);
+            const result = await db.deleteStore(storeId);
             return sendJson(res, 200, { status: 'success', data: result });
         }
 

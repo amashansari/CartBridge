@@ -12,12 +12,14 @@ const https = require('https');
 const {
     HttpError,
     createStoreKey,
+    decodeStoreKey,
     resolveMerchantConfig,
     decodeSessionToken,
     createSessionToken,
     createShippingToken,
     decodeShippingToken
 } = require('./store_key');
+const { verifyStoreAccess } = require('./db');
 const { getCategories } = require('./categories');
 const {
     getCart,
@@ -74,7 +76,8 @@ function shopifyAdminRequest(shopDomain, accessToken, method, endpoint, body = n
             port: 443,
             path: apiPath,
             method,
-            headers
+            headers,
+            timeout: 15000
         }, (res) => {
             let resBody = '';
             res.on('data', chunk => resBody += chunk);
@@ -105,6 +108,7 @@ function shopifyAdminRequest(shopDomain, accessToken, method, endpoint, body = n
             });
         });
 
+        req.on('timeout', () => req.destroy(new Error('Shopify API request timed out')));
         req.on('error', (err) => reject(new HttpError(502, `Shopify network error: ${err.message}`)));
         if (bodyStr) req.write(bodyStr);
         req.end();
@@ -320,6 +324,11 @@ async function handleShopifyOrderWebhook(rawBodyBuffer, headers = {}, query = {}
         merchantConfig = resolveMerchantConfig({ storeKey: query.store_key });
     } else {
         merchantConfig = resolveMerchantConfig({ query });
+    }
+
+    const access = await verifyStoreAccess(merchantConfig.shopify_store, merchantConfig.store_key);
+    if (!access.allowed) {
+        throw new HttpError(403, access.message || 'This store has been suspended or deleted.', { code: access.code || 'STORE_DISABLED' });
     }
 
     const candidateSecrets = [
@@ -611,10 +620,45 @@ async function verifyMerchantSetupAndGenerateKey({
     };
 }
 
+/**
+ * Best-effort cleanup of CartBridge `orders/create` webhooks from Shopify when deleting a store.
+ */
+async function removeShopifyWebhooksBestEffort(storeKey) {
+    if (!storeKey) return { removed: 0 };
+    try {
+        const config = decodeStoreKey(storeKey);
+        if (!config.shopify_store || !config.shopify_token) return { removed: 0 };
+
+        const existing = await shopifyAdminRequest(config.shopify_store, config.shopify_token, 'GET', 'webhooks.json');
+        const webhooks = existing.data?.webhooks || [];
+        const encodedKey = encodeURIComponent(storeKey);
+        const targets = webhooks.filter(w =>
+            w.topic === 'orders/create' &&
+            typeof w.address === 'string' &&
+            w.address.includes('/api/webhooks/shopify/orders-create') &&
+            (w.address.includes(encodedKey) || w.address.includes(storeKey))
+        );
+
+        let removed = 0;
+        for (const wh of targets) {
+            try {
+                await shopifyAdminRequest(config.shopify_store, config.shopify_token, 'DELETE', `webhooks/${wh.id}.json`);
+                removed++;
+            } catch {
+                // Ignore per-webhook deletion failure
+            }
+        }
+        return { removed };
+    } catch {
+        return { removed: 0 };
+    }
+}
+
 module.exports = {
     shopifyAdminRequest,
     createShopifyDraftCheckout,
     verifyShopifyWebhookHmac,
     handleShopifyOrderWebhook,
-    verifyMerchantSetupAndGenerateKey
+    verifyMerchantSetupAndGenerateKey,
+    removeShopifyWebhooksBestEffort
 };

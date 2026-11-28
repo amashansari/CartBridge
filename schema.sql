@@ -38,16 +38,27 @@ CREATE TABLE IF NOT EXISTS public.stores (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- 4. Revoked Keys Table (Permanently Disabled Store Keys)
+CREATE TABLE IF NOT EXISTS public.revoked_keys (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    key_hash TEXT UNIQUE NOT NULL,
+    shopify_domain TEXT,
+    store_name TEXT,
+    revoked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 -- Indexes for performance
 CREATE INDEX IF NOT EXISTS idx_stores_shopify_domain ON public.stores (shopify_domain);
 CREATE INDEX IF NOT EXISTS idx_stores_status ON public.stores (status);
 CREATE INDEX IF NOT EXISTS idx_stores_user_id ON public.stores (user_id);
 CREATE INDEX IF NOT EXISTS idx_users_email ON public.users (email);
+CREATE INDEX IF NOT EXISTS idx_revoked_keys_key_hash ON public.revoked_keys (key_hash);
 
 -- Enable Row Level Security (RLS)
 ALTER TABLE public.admins ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.stores ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.revoked_keys ENABLE ROW LEVEL SECURITY;
 
 -- Service Role policies (allows full access to our backend using the secret service_role key)
 DROP POLICY IF EXISTS "Service role full access on admins" ON public.admins;
@@ -58,6 +69,9 @@ CREATE POLICY "Service role full access on users" ON public.users FOR ALL USING 
 
 DROP POLICY IF EXISTS "Service role full access on stores" ON public.stores;
 CREATE POLICY "Service role full access on stores" ON public.stores FOR ALL USING (true);
+
+DROP POLICY IF EXISTS "Service role full access on revoked_keys" ON public.revoked_keys;
+CREATE POLICY "Service role full access on revoked_keys" ON public.revoked_keys FOR ALL USING (true);
 
 -- Explicitly Grant Privileges to Supabase API Roles (service_role, anon, authenticated)
 GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;

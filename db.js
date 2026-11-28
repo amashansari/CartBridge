@@ -41,15 +41,19 @@ const SUPABASE_KEY = process.env.SUPABASE_KEY || '';
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'amash@gmail.com').toLowerCase().trim();
 const ADMIN_INITIAL_PASSWORD = process.env.ADMIN_INITIAL_PASSWORD || 'Amash@(#%(';
 
-// In-memory cache for store enabled/disabled status: domain -> { enabled: boolean, checkedAt: timestamp }
+// In-memory cache for store enabled/disabled status & revoked keys
 const STATUS_CACHE_TTL_MS = 60 * 1000; // 60 seconds
+const MAX_STATUS_CACHE_SIZE = 1000;
 const storeStatusCache = new Map();
+const MAX_REVOKED_CACHE_SIZE = 5000;
+const revokedKeyCache = new Set();
 
 // Pure in-memory fallback (zero local disk files, persistence is handled by Supabase)
 let localDbState = {
     admins: [],
     users: [],
-    stores: []
+    stores: [],
+    revoked_keys: []
 };
 
 function ensureLocalDb() {
@@ -253,45 +257,150 @@ function canonicalDomain(domain) {
     return d;
 }
 
-async function isStoreEnabled(shopifyDomain) {
-    const clean = canonicalDomain(shopifyDomain);
-    if (!clean) return true; // If domain is unknown, default permit or let store_key handle it
+function hashStoreKey(storeKey) {
+    if (!storeKey || typeof storeKey !== 'string') return '';
+    return crypto.createHash('sha256').update(storeKey.trim()).digest('hex');
+}
 
-    // Check fast in-memory cache
-    const cached = storeStatusCache.get(clean);
-    if (cached && (Date.now() - cached.checkedAt < STATUS_CACHE_TTL_MS)) {
-        return cached.enabled;
+function markRevokedInCache(keyHash) {
+    if (!keyHash) return;
+    if (revokedKeyCache.size >= MAX_REVOKED_CACHE_SIZE) {
+        const oldest = revokedKeyCache.values().next().value;
+        revokedKeyCache.delete(oldest);
     }
+    revokedKeyCache.add(keyHash);
+}
 
-    let enabled = true;
+function setStatusCache(cacheKey, result) {
+    if (storeStatusCache.size >= MAX_STATUS_CACHE_SIZE) {
+        const oldestKey = storeStatusCache.keys().next().value;
+        storeStatusCache.delete(oldestKey);
+    }
+    storeStatusCache.set(cacheKey, { ...result, checkedAt: Date.now() });
+}
+
+async function isKeyRevoked(storeKey) {
+    const keyHash = hashStoreKey(storeKey);
+    if (!keyHash) return false;
+    if (revokedKeyCache.has(keyHash)) return true;
+
     const hasSupabase = await isSupabaseAvailable();
     if (hasSupabase) {
         try {
-            const { data } = await supabaseRequest(`stores?shopify_domain=eq.${encodeURIComponent(clean)}&select=status&limit=1`);
+            const { data } = await supabaseRequest(`revoked_keys?key_hash=eq.${keyHash}&select=id&limit=1`);
             if (data && data.length > 0) {
-                enabled = data[0].status === 'enabled';
+                markRevokedInCache(keyHash);
+                return true;
             }
         } catch (e) {
-            // On DB error, don't break existing stores, use fallback
-            console.error('[Database] isStoreEnabled error:', e.message);
+            // Non-fatal if revoked_keys table has not yet been created
+            if (!String(e.message || '').includes('404')) {
+                console.error('[Database] isKeyRevoked error:', e.message);
+            }
         }
     } else {
         const db = ensureLocalDb();
+        if ((db.revoked_keys || []).some(r => r.key_hash === keyHash)) {
+            markRevokedInCache(keyHash);
+            return true;
+        }
+    }
+    return false;
+}
+
+async function verifyStoreAccess(shopifyDomain, storeKey = '') {
+    const clean = canonicalDomain(shopifyDomain);
+    const keyHash = hashStoreKey(storeKey);
+
+    if (keyHash && revokedKeyCache.has(keyHash)) {
+        return {
+            allowed: false,
+            code: 'STORE_KEY_REVOKED',
+            message: 'This store key has been permanently disabled and cannot be used.'
+        };
+    }
+
+    if (!clean && !keyHash) {
+        return { allowed: true };
+    }
+
+    const cacheKey = `${clean}::${keyHash}`;
+    const cached = storeStatusCache.get(cacheKey);
+    if (cached && (Date.now() - cached.checkedAt < STATUS_CACHE_TTL_MS)) {
+        return { allowed: cached.allowed, code: cached.code, message: cached.message };
+    }
+
+    if (keyHash && await isKeyRevoked(storeKey)) {
+        const res = {
+            allowed: false,
+            code: 'STORE_KEY_REVOKED',
+            message: 'This store key has been permanently disabled and cannot be used.'
+        };
+        setStatusCache(cacheKey, res);
+        return res;
+    }
+
+    let result = { allowed: true };
+    let shouldCache = true;
+    const hasSupabase = await isSupabaseAvailable();
+
+    if (hasSupabase) {
+        if (clean) {
+            try {
+                const { data } = await supabaseRequest(`stores?shopify_domain=eq.${encodeURIComponent(clean)}&select=status&limit=1`);
+                if (data && data.length > 0) {
+                    if (data[0].status !== 'enabled') {
+                        result = {
+                            allowed: false,
+                            code: 'STORE_DISABLED',
+                            message: 'This store has been suspended or disabled by the administrator. Please contact support.'
+                        };
+                    }
+                } else if (keyHash) {
+                    result = {
+                        allowed: false,
+                        code: 'STORE_KEY_REVOKED',
+                        message: 'This store has been deleted and its store key is permanently disabled.'
+                    };
+                }
+            } catch (e) {
+                shouldCache = false;
+                console.error('[Database] verifyStoreAccess error:', e.message);
+            }
+        }
+    } else if (clean) {
+        const db = ensureLocalDb();
         const store = db.stores.find(s => canonicalDomain(s.shopify_domain) === clean);
-        if (store) {
-            enabled = store.status === 'enabled';
+        if (store && store.status !== 'enabled') {
+            result = {
+                allowed: false,
+                code: 'STORE_DISABLED',
+                message: 'This store has been suspended or disabled by the administrator. Please contact support.'
+            };
         }
     }
 
-    storeStatusCache.set(clean, { enabled, checkedAt: Date.now() });
-    return enabled;
+    if (shouldCache) {
+        setStatusCache(cacheKey, result);
+    }
+    return result;
+}
+
+async function isStoreEnabled(shopifyDomain, storeKey = '') {
+    const access = await verifyStoreAccess(shopifyDomain, storeKey);
+    return access.allowed;
 }
 
 function invalidateStoreStatusCache(shopifyDomain) {
     if (!shopifyDomain) {
         storeStatusCache.clear();
-    } else {
-        storeStatusCache.delete(canonicalDomain(shopifyDomain));
+        return;
+    }
+    const clean = canonicalDomain(shopifyDomain);
+    for (const key of storeStatusCache.keys()) {
+        if (key === clean || key.startsWith(`${clean}::`)) {
+            storeStatusCache.delete(key);
+        }
     }
 }
 
@@ -422,6 +531,94 @@ async function updateStoreStatus(storeId, newStatus) {
     }
 
     return { store_id: storeId, status: newStatus, domain: affectedDomain };
+}
+
+async function getStoreById(storeId) {
+    if (!storeId) return null;
+    const hasSupabase = await isSupabaseAvailable();
+    if (hasSupabase) {
+        try {
+            const { data } = await supabaseRequest(`stores?id=eq.${encodeURIComponent(storeId)}&select=*&limit=1`);
+            return (data && data.length > 0) ? data[0] : null;
+        } catch (e) {
+            console.error('[Database] getStoreById Supabase error:', e.message);
+            throw e;
+        }
+    }
+    const db = ensureLocalDb();
+    return (db.stores || []).find(s => s.id === storeId) || null;
+}
+
+async function deleteStore(storeId) {
+    const store = await getStoreById(storeId);
+    if (!store) {
+        const err = new Error('Store not found');
+        err.statusCode = 404;
+        throw err;
+    }
+
+    const keyHash = hashStoreKey(store.store_key);
+    const cleanDomain = canonicalDomain(store.shopify_domain);
+    markRevokedInCache(keyHash);
+    invalidateStoreStatusCache(cleanDomain);
+
+    const hasSupabase = await isSupabaseAvailable();
+    if (hasSupabase) {
+        if (keyHash) {
+            try {
+                const { data: existingRevoked } = await supabaseRequest(`revoked_keys?key_hash=eq.${keyHash}&select=id&limit=1`);
+                if (!existingRevoked || existingRevoked.length === 0) {
+                    await supabaseRequest('revoked_keys', {
+                        method: 'POST',
+                        body: {
+                            key_hash: keyHash,
+                            shopify_domain: cleanDomain,
+                            store_name: store.store_name
+                        }
+                    });
+                }
+            } catch (e) {
+                console.warn('[Database] Could not persist to revoked_keys table (run schema.sql in Supabase):', e.message);
+            }
+        }
+
+        await supabaseRequest(`stores?id=eq.${encodeURIComponent(storeId)}`, { method: 'DELETE' });
+
+        if (store.user_id) {
+            try {
+                const { data: remaining } = await supabaseRequest(`stores?user_id=eq.${encodeURIComponent(store.user_id)}&select=id&limit=1`);
+                if (Array.isArray(remaining) && remaining.length === 0) {
+                    await supabaseRequest(`users?id=eq.${encodeURIComponent(store.user_id)}`, { method: 'DELETE' });
+                }
+            } catch (e) {
+                console.warn('[Database] Orphan user cleanup warning:', e.message);
+            }
+        }
+    } else {
+        const db = ensureLocalDb();
+        if (keyHash && !(db.revoked_keys || []).some(r => r.key_hash === keyHash)) {
+            db.revoked_keys = db.revoked_keys || [];
+            db.revoked_keys.push({
+                id: crypto.randomUUID(),
+                key_hash: keyHash,
+                shopify_domain: cleanDomain,
+                store_name: store.store_name,
+                revoked_at: new Date().toISOString()
+            });
+        }
+        db.stores = (db.stores || []).filter(s => s.id !== storeId);
+        if (store.user_id && !db.stores.some(s => s.user_id === store.user_id)) {
+            db.users = (db.users || []).filter(u => u.id !== store.user_id);
+        }
+        saveLocalDb();
+    }
+
+    return {
+        store_id: store.id,
+        store_name: store.store_name,
+        shopify_domain: cleanDomain,
+        key_revoked: true
+    };
 }
 
 async function saveStoreSetup({ store_name, shopify_domain, source_url, store_key, user_name, user_email, user_phone, details = {} }) {
@@ -575,9 +772,13 @@ module.exports = {
     verifyPassword,
     hashPassword,
     isStoreEnabled,
+    verifyStoreAccess,
+    isKeyRevoked,
     invalidateStoreStatusCache,
     listUsersAndStores,
+    getStoreById,
     updateStoreStatus,
+    deleteStore,
     saveStoreSetup,
     getDashboardStats,
     canonicalDomain,
