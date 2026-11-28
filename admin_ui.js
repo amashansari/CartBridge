@@ -1321,7 +1321,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
 
                 <div class="form-field">
                   <label for="setup_source_url">Source Catalog URL</label>
-                  <input id="setup_source_url" type="url" placeholder="https://supplier-store.com" required />
+                  <input id="setup_source_url" type="text" placeholder="https://supplier-store.com" required />
                   <div class="field-hint">Upstream supplier catalog endpoint URL (e.g. <code>https://supplier-store.com</code>).</div>
                 </div>
 
