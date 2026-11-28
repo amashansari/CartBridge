@@ -508,6 +508,45 @@ async function handleShopifyOrderWebhook(rawBodyBuffer, headers = {}, query = {}
 }
 
 /**
+ * Queries Shopify shop metadata and granted Admin API access scopes.
+ */
+async function inspectShopifyAccessScopes(shopifyStore, shopifyToken) {
+    const shopRes = await shopifyAdminRequest(shopifyStore, shopifyToken, 'GET', 'shop.json');
+    const shop = shopRes.data?.shop || {};
+
+    let scopes = [];
+    try {
+        const scopeRes = await shopifyAdminRequest(
+            shopifyStore,
+            shopifyToken,
+            'GET',
+            'oauth/access_scopes.json'
+        );
+        scopes = (scopeRes.data?.access_scopes || []).map(s => s.handle);
+    } catch {
+        scopes = [];
+    }
+
+    const hasDraftOrders = scopes.includes('write_draft_orders');
+    const hasReadOrders = scopes.includes('read_orders') || scopes.includes('write_orders');
+    const hasWriteOrders = scopes.includes('write_orders');
+    const missingScopes = [
+        ...(!hasDraftOrders ? ['write_draft_orders'] : []),
+        ...(!hasReadOrders ? ['read_orders'] : [])
+    ];
+
+    return {
+        shop,
+        scopes,
+        hasDraftOrders,
+        hasReadOrders,
+        hasWriteOrders,
+        readyForCheckout: hasDraftOrders && hasReadOrders,
+        missingScopes
+    };
+}
+
+/**
  * Verifies merchant credentials, checks Shopify scopes, optionally auto-registers the
  * `orders/create` webhook, and mints a stateless `cb_key_v1_...` token.
  */
@@ -542,26 +581,15 @@ async function verifyMerchantSetupAndGenerateKey({
     }
 
     // 3. Verify Shopify shop + access scopes
-    const shopRes = await shopifyAdminRequest(config.shopify_store, config.shopify_token, 'GET', 'shop.json');
-    const shop = shopRes.data?.shop || {};
+    const {
+        shop,
+        scopes,
+        hasReadOrders,
+        readyForCheckout,
+        missingScopes
+    } = await inspectShopifyAccessScopes(config.shopify_store, config.shopify_token);
 
-    let scopes = [];
-    try {
-        const scopeRes = await shopifyAdminRequest(
-            config.shopify_store,
-            config.shopify_token,
-            'GET',
-            'oauth/access_scopes.json'
-        );
-        scopes = (scopeRes.data?.access_scopes || []).map(s => s.handle);
-    } catch {
-        scopes = [];
-    }
-
-    const hasDraftOrders = scopes.includes('write_draft_orders');
-    const hasReadOrders = scopes.includes('read_orders') || scopes.includes('write_orders');
-
-    // 3. Auto-register `orders/create` webhook if read_orders scope & public callback URL exist
+    // 4. Auto-register `orders/create` webhook if read_orders scope & public callback URL exist
     let webhookStatus = 'skipped_missing_read_orders_scope';
     let webhookAddress = '';
     if (hasReadOrders && callback_base_url && webhook_secret) {
@@ -610,11 +638,8 @@ async function verifyMerchantSetupAndGenerateKey({
         shopify_domain: shop.myshopify_domain || config.shopify_store,
         shopify_currency: shop.currency || '',
         granted_scopes: scopes,
-        ready_for_checkout: hasDraftOrders && hasReadOrders,
-        missing_scopes: [
-            ...(!hasDraftOrders ? ['write_draft_orders'] : []),
-            ...(!hasReadOrders ? ['read_orders'] : [])
-        ],
+        ready_for_checkout: readyForCheckout,
+        missing_scopes: missingScopes,
         webhook_status: webhookStatus,
         webhook_address: webhookAddress
     };
@@ -656,6 +681,7 @@ async function removeShopifyWebhooksBestEffort(storeKey) {
 
 module.exports = {
     shopifyAdminRequest,
+    inspectShopifyAccessScopes,
     createShopifyDraftCheckout,
     verifyShopifyWebhookHmac,
     handleShopifyOrderWebhook,

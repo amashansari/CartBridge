@@ -45,6 +45,7 @@ const { getProductsByCategory } = require('./category_products');
 const { searchProducts } = require('./search');
 const {
     HttpError,
+    decodeStoreKey,
     resolveMerchantConfig,
     extractRawSessionToken,
     normalizeUrl
@@ -66,6 +67,7 @@ const {
 const {
     createShopifyDraftCheckout,
     handleShopifyOrderWebhook,
+    inspectShopifyAccessScopes,
     verifyMerchantSetupAndGenerateKey,
     removeShopifyWebhooksBestEffort
 } = require('./shopify_bridge');
@@ -400,6 +402,64 @@ const server = http.createServer(async (req, res) => {
             return sendJson(res, 200, { status: 'success', data: result });
         }
 
+        // Admin API: Live Check Shopify Scopes for a Store
+        const storeScopesMatch = pathname.match(/^\/api\/admin\/stores\/([a-zA-Z0-9_\-]+)\/check-scopes$/);
+        if (storeScopesMatch && req.method === 'POST') {
+            const admin = requireAdmin(req, res);
+            if (!admin) return;
+            checkRateLimit(`admin_check_scopes_${admin.id}`, 30, 60000);
+            const storeId = storeScopesMatch[1];
+            const store = await db.getStoreById(storeId);
+            if (!store) {
+                throw new HttpError(404, 'Store not found');
+            }
+
+            const checkedAt = new Date().toISOString();
+            try {
+                const config = decodeStoreKey(store.store_key);
+                const scopeInfo = await inspectShopifyAccessScopes(config.shopify_store, config.shopify_token);
+                await db.updateStoreDetails(storeId, {
+                    missing_scopes: scopeInfo.missingScopes,
+                    granted_scopes: scopeInfo.scopes,
+                    ready_for_checkout: scopeInfo.readyForCheckout,
+                    token_error: null,
+                    scopes_checked_at: checkedAt
+                });
+                return sendJson(res, 200, {
+                    status: 'success',
+                    data: {
+                        store_id: store.id,
+                        store_name: store.store_name,
+                        shopify_domain: store.shopify_domain,
+                        valid: true,
+                        missing_scopes: scopeInfo.missingScopes,
+                        granted_scopes: scopeInfo.scopes,
+                        ready_for_checkout: scopeInfo.readyForCheckout,
+                        token_error: null,
+                        scopes_checked_at: checkedAt
+                    }
+                });
+            } catch (err) {
+                const tokenError = err.message || 'Failed to verify Shopify credentials';
+                await db.updateStoreDetails(storeId, {
+                    token_error: tokenError,
+                    scopes_checked_at: checkedAt
+                });
+                return sendJson(res, 200, {
+                    status: 'success',
+                    data: {
+                        store_id: store.id,
+                        store_name: store.store_name,
+                        shopify_domain: store.shopify_domain,
+                        valid: false,
+                        missing_scopes: Array.isArray(store.details?.missing_scopes) ? store.details.missing_scopes : [],
+                        token_error: tokenError,
+                        scopes_checked_at: checkedAt
+                    }
+                });
+            }
+        }
+
         // Admin API: Change Password
         if (pathname === '/api/admin/change-password' && req.method === 'POST') {
             const admin = requireAdmin(req, res);
@@ -462,7 +522,11 @@ const server = http.createServer(async (req, res) => {
                     currency: result.shopify_currency,
                     categories_found: result.categories_found,
                     webhook_status: result.webhook_status,
-                    missing_scopes: result.missing_scopes
+                    granted_scopes: result.granted_scopes,
+                    ready_for_checkout: result.ready_for_checkout,
+                    missing_scopes: result.missing_scopes,
+                    token_error: null,
+                    scopes_checked_at: new Date().toISOString()
                 }
             });
 
@@ -766,9 +830,10 @@ const server = http.createServer(async (req, res) => {
     } catch (err) {
         const statusCode = err.statusCode || 500;
         if (statusCode >= 500 && statusCode !== 501) {
-            console.error('[SERVER ERROR]', err);
+            console.error(`[SERVER ERROR] ${req.method} ${pathname}:`, err);
         } else {
-            console.warn(`[CLIENT NOTICE ${statusCode}]:`, err.message);
+            const detailStr = err.details ? ` ${JSON.stringify(err.details)}` : '';
+            console.warn(`[CLIENT NOTICE ${statusCode}] ${req.method} ${pathname}: ${err.message}${detailStr}`);
         }
 
         // Sanitize internal error messages in production to prevent information disclosure

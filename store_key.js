@@ -243,6 +243,12 @@ function decodeStoreKey(storeKey) {
     };
 }
 
+function isShopifyPreviewOrEditorHost(hostname) {
+    if (!hostname) return false;
+    const h = String(hostname).toLowerCase().trim();
+    return h === 'admin.shopify.com' || h === 'shopifypreview.com' || h.endsWith('.shopifypreview.com');
+}
+
 /**
  * Extracts store_key from query, headers, or body, falling back to server env vars when absent.
  */
@@ -273,7 +279,8 @@ function resolveMerchantConfig({ storeKey = '', sourceUrl = '', query = {}, head
             }
 
             const cleanAuth = normalizeShopifyDomain(decoded.shopify_store);
-            if (cleanCandidate && cleanAuth) {
+            // Allow Shopify Theme Preview (*.shopifypreview.com) & Theme Editor (admin.shopify.com)
+            if (cleanCandidate && cleanAuth && !isShopifyPreviewOrEditorHost(cleanCandidate)) {
                 const candHandle = cleanCandidate.replace(/\.myshopify\.com$/, '');
                 const authHandle = cleanAuth.replace(/\.myshopify\.com$/, '');
                 if (cleanCandidate !== cleanAuth && candHandle !== authHandle) {

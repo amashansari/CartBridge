@@ -669,6 +669,93 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
     .status-dot.active { background: #10b981; }
     .status-dot.disabled { background: #94a3b8; }
 
+    /* Missing Scopes / Token Alerts */
+    .scope-banner {
+      display: none;
+      background: #fffbeb;
+      border: 1px solid #fde68a;
+      border-radius: 8px;
+      padding: 14px 18px;
+      margin-bottom: 18px;
+      color: #92400e;
+    }
+    .scope-banner.active { display: block; }
+    .scope-banner-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .scope-banner-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      color: #92400e;
+    }
+    .scope-banner-list {
+      margin-top: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .scope-banner-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      background: rgba(255, 255, 255, 0.78);
+      border: 1px solid #fde68a;
+      border-radius: 6px;
+      padding: 8px 12px;
+      font-size: 12px;
+    }
+    .scope-badges {
+      margin-top: 5px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      white-space: normal;
+    }
+    .scope-pill-warn {
+      display: inline-block;
+      background: #fef3c7;
+      border: 1px solid #fcd34d;
+      color: #92400e;
+      font-family: ui-monospace, Menlo, monospace;
+      font-size: 10px;
+      font-weight: 500;
+      padding: 1px 6px;
+      border-radius: 4px;
+      line-height: 1.4;
+      white-space: nowrap;
+    }
+    .token-pill-err {
+      display: inline-block;
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+      color: #b91c1c;
+      font-size: 10px;
+      font-weight: 500;
+      padding: 1px 6px;
+      border-radius: 4px;
+      line-height: 1.4;
+      white-space: nowrap;
+    }
+    .setup-warn-box {
+      margin-top: 10px;
+      margin-bottom: 12px;
+      padding: 10px 12px;
+      background: #fffbeb;
+      border: 1px solid #fde68a;
+      border-radius: 6px;
+      color: #92400e;
+      font-size: 12px;
+    }
+
     /* Minimal Switch Component */
     .switch-wrap {
       display: inline-flex;
@@ -1101,6 +1188,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
 
         <!-- TAB 1: DASHBOARD -->
         <section id="tab-dashboard" class="tab-content active">
+          <div id="dashboardScopeAlert" class="scope-banner"></div>
           <div class="stats-row">
             <div class="kpi-card">
               <div class="kpi-label">Registered Users</div>
@@ -1156,12 +1244,14 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
 
         <!-- TAB 2: USERS & STORES -->
         <section id="tab-stores" class="tab-content">
+          <div id="storesScopeAlert" class="scope-banner"></div>
           <div class="panel">
             <div class="panel-header">
               <div>
                 <div class="panel-title">Stores &amp; Tenants</div>
                 <div class="panel-sub">Toggle store connectivity to enable or suspend storefront access for unpaid clients.</div>
               </div>
+              <button type="button" class="btn-secondary" id="checkAllScopesBtn" onclick="recheckAllStoreScopes()">Check Scopes</button>
             </div>
 
             <div class="toolbar-row">
@@ -1349,7 +1439,139 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
 
     let currentFilter = 'all';
     let storesData = [];
+    let allStoresCache = [];
     let pendingStoreAction = null;
+
+    function getMissingScopes(store) {
+      if (Array.isArray(store?.missing_scopes)) return store.missing_scopes;
+      if (Array.isArray(store?.details?.missing_scopes)) return store.details.missing_scopes;
+      return [];
+    }
+
+    function getTokenError(store) {
+      return store?.token_error || store?.details?.token_error || '';
+    }
+
+    function renderScopeBadges(store) {
+      const missing = getMissingScopes(store);
+      const tokenErr = getTokenError(store);
+      if (missing.length === 0 && !tokenErr) return '';
+      let html = '<div class="scope-badges">';
+      if (tokenErr) {
+        html += '<span class="token-pill-err" title="' + escapeHtml(tokenErr) + '">Token invalid</span>';
+      }
+      html += missing.map(sc => '<span class="scope-pill-warn" title="Enable ' + escapeHtml(sc) + ' in Shopify App Configuration">Missing: ' + escapeHtml(sc) + '</span>').join('');
+      html += '</div>';
+      return html;
+    }
+
+    function renderScopeAlerts(list) {
+      const issues = (list || []).filter(s => getMissingScopes(s).length > 0 || Boolean(getTokenError(s)));
+      const targets = ['dashboardScopeAlert', 'storesScopeAlert'];
+      targets.forEach(elId => {
+        const box = document.getElementById(elId);
+        if (!box) return;
+        if (issues.length === 0) {
+          box.className = 'scope-banner';
+          box.innerHTML = '';
+          return;
+        }
+        box.className = 'scope-banner active';
+        const itemsHtml = issues.map(s => {
+          const missing = getMissingScopes(s);
+          const tokenErr = getTokenError(s);
+          const pills = [
+            ...(tokenErr ? ['<span class="token-pill-err" title="' + escapeHtml(tokenErr) + '">' + escapeHtml(tokenErr) + '</span>'] : []),
+            ...missing.map(sc => '<span class="scope-pill-warn">' + escapeHtml(sc) + '</span>')
+          ].join(' ');
+          return '<div class="scope-banner-item">' +
+            '<div style="min-width: 0;">' +
+              '<strong style="color: #0f172a;">' + escapeHtml(s.store_name) + '</strong> ' +
+              '<span style="color: #64748b;">(' + escapeHtml(s.shopify_domain) + ')</span>' +
+              '<div style="display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px;">' + pills + '</div>' +
+            '</div>' +
+            '<button type="button" class="btn-secondary" style="height: 28px; font-size: 11px; flex-shrink: 0;" data-id="' + escapeHtml(s.id) + '" onclick="recheckStoreScopes(this.dataset.id, this)">Re-check</button>' +
+          '</div>';
+        }).join('');
+
+        box.innerHTML =
+          '<div class="scope-banner-head">' +
+            '<div class="scope-banner-title">' +
+              '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+                '<path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>' +
+              '</svg>' +
+              '<span>Shopify Scope / Token Attention Required (' + issues.length + (issues.length === 1 ? ' store' : ' stores') + ')</span>' +
+            '</div>' +
+            '<button type="button" class="btn-secondary" style="height: 28px; font-size: 11px;" onclick="recheckAllStoreScopes()">Check All Scopes</button>' +
+          '</div>' +
+          '<div class="scope-banner-list">' + itemsHtml + '</div>';
+      });
+    }
+
+    async function recheckStoreScopes(storeId, btnEl) {
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = 'Checking...';
+      }
+      try {
+        const res = await fetch('/api/admin/stores/' + encodeURIComponent(storeId) + '/check-scopes', {
+          method: 'POST'
+        });
+        const json = await res.json();
+        if (!res.ok || json.status !== 'success') {
+          throw new Error(json.message || 'Scope check failed');
+        }
+        const d = json.data || {};
+        if (d.token_error) {
+          showToast('Token issue: ' + d.token_error);
+        } else if (Array.isArray(d.missing_scopes) && d.missing_scopes.length > 0) {
+          showToast('Missing scopes: ' + d.missing_scopes.join(', '));
+        } else {
+          showToast('All required Shopify scopes active');
+        }
+        await loadStores();
+      } catch (err) {
+        alert('Error: ' + err.message);
+      } finally {
+        if (btnEl) {
+          btnEl.disabled = false;
+          btnEl.textContent = 'Re-check';
+        }
+      }
+    }
+
+    async function recheckAllStoreScopes() {
+      const btn = document.getElementById('checkAllScopesBtn');
+      const list = allStoresCache.length > 0 ? allStoresCache : storesData;
+      if (!list || list.length === 0) {
+        showToast('No stores to check');
+        return;
+      }
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Checking...';
+      }
+      try {
+        let issueCount = 0;
+        for (const s of list) {
+          const res = await fetch('/api/admin/stores/' + encodeURIComponent(s.id) + '/check-scopes', { method: 'POST' });
+          const json = await res.json();
+          const d = json.data || {};
+          if (d.token_error || (Array.isArray(d.missing_scopes) && d.missing_scopes.length > 0)) {
+            issueCount++;
+          }
+        }
+        await loadStores();
+        showToast(issueCount > 0 ? (issueCount + ' store(s) need Shopify permissions') : 'All store scopes verified cleanly');
+      } catch (err) {
+        alert('Scope verification error: ' + err.message);
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Check Scopes';
+        }
+      }
+    }
 
     function showToast(msg) {
       const t = document.getElementById('toast');
@@ -1377,7 +1599,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       };
       document.getElementById('pageHeading').textContent = titles[tabId] || 'Admin';
 
-      if (tabId === 'dashboard') loadStats();
+      if (tabId === 'dashboard') { loadStats(); loadStores(); }
       if (tabId === 'stores') loadStores();
     }
 
@@ -1414,8 +1636,13 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
         const json = await res.json();
         if (json.status === 'success') {
           storesData = (json.data && Array.isArray(json.data.stores)) ? json.data.stores : (Array.isArray(json.data) ? json.data : []);
+          if (currentFilter === 'all') {
+            allStoresCache = storesData;
+          }
+          const alertList = allStoresCache.length > 0 ? allStoresCache : storesData;
+          renderScopeAlerts(alertList);
           renderStoresTable(storesData);
-          renderRecentStores(storesData.slice(0, 5));
+          renderRecentStores(alertList.slice(0, 5));
         }
       } catch (err) {
         console.error('Failed to load stores:', err);
@@ -1435,6 +1662,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
           '<td>' +
             '<div style="font-weight: 600; color: #0f172a; overflow: hidden; text-overflow: ellipsis;">' + escapeHtml(s.store_name) + '</div>' +
             '<div style="font-size: 11px; color: #64748b; margin-top: 2px; overflow: hidden; text-overflow: ellipsis;"><a href="https://' + escapeHtml(s.shopify_domain) + '" target="_blank" style="color: #64748b; text-decoration: none;">' + escapeHtml(s.shopify_domain) + ' &nearr;</a></div>' +
+            renderScopeBadges(s) +
           '</td>' +
           '<td><div style="color: #334155; font-size: 12px; overflow: hidden; text-overflow: ellipsis;" title="' + escapeHtml(s.source_url) + '">' + escapeHtml(s.source_url) + '</div></td>' +
           '<td>' +
@@ -1464,6 +1692,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
           '<td>' +
             '<div style="font-weight: 600; color: #0f172a; overflow: hidden; text-overflow: ellipsis;" title="' + escapeHtml(s.store_name) + '">' + escapeHtml(s.store_name) + '</div>' +
             '<div style="font-size: 11px; color: #64748b; margin-top: 2px; overflow: hidden; text-overflow: ellipsis;"><a href="https://' + escapeHtml(s.shopify_domain) + '" target="_blank" style="color: #64748b; text-decoration: none;" title="' + escapeHtml(s.shopify_domain) + '">' + escapeHtml(s.shopify_domain) + ' &nearr;</a></div>' +
+            renderScopeBadges(s) +
           '</td>' +
           '<td>' +
             '<div style="color: #0f172a; font-weight: 500; overflow: hidden; text-overflow: ellipsis;" title="' + escapeHtml(s.user_name || 'N/A') + '">' + escapeHtml(s.user_name || 'N/A') + '</div>' +
@@ -1654,10 +1883,18 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
         }
 
         const d = json.data;
+        const missingScopes = Array.isArray(d.missing_scopes) ? d.missing_scopes : [];
+        const missingHtml = missingScopes.length > 0
+          ? '<div class="setup-warn-box"><strong>Missing Required Shopify Scopes:</strong> ' +
+              missingScopes.map(sc => '<span class="scope-pill-warn" style="margin-left: 4px;">' + escapeHtml(sc) + '</span>').join('') +
+              '<div style="margin-top: 4px;">Draft Order checkout or orders/create webhook will fail until these scopes are enabled in Shopify Admin.</div>' +
+            '</div>'
+          : '';
         setupBox.className = 'setup-result ok';
         setupBox.innerHTML =
           '<div style="font-weight: 600; color: #065f46; margin-bottom: 6px;">Connected to ' + escapeHtml(d.shopify_shop_name) + ' (' + escapeHtml(d.shopify_currency) + ')</div>' +
-          '<div style="font-size: 12px; color: #047857; margin-bottom: 12px;">Source Catalog: ' + escapeHtml(d.source_store) + ' &bull; Domain Lock: ' + escapeHtml(d.shopify_domain || d.shopify_shop_name) + '</div>' +
+          '<div style="font-size: 12px; color: #047857; margin-bottom: 12px;">Source Catalog: ' + escapeHtml(d.source_store) + ' &bull; Domain Lock: ' + escapeHtml(d.shopify_domain || d.shopify_shop_name) + ' &bull; Webhook: ' + escapeHtml(d.webhook_status || 'unknown') + '</div>' +
+          missingHtml +
           '<div style="font-size: 12px; font-weight: 500; color: #065f46; margin-bottom: 4px;">Store Key:</div>' +
           '<div class="token-display" id="generatedKeyOut"></div>' +
           '<div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px;">' +
@@ -1666,8 +1903,9 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
           '</div>';
 
         document.getElementById('generatedKeyOut').textContent = d.store_key;
-        showToast('Store successfully registered');
+        showToast(missingScopes.length > 0 ? 'Store saved with missing scopes warning' : 'Store successfully registered');
         loadStats();
+        loadStores();
       } catch (err) {
         setupBox.className = 'setup-result err';
         setupBox.textContent = err.message;

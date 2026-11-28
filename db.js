@@ -404,6 +404,26 @@ function invalidateStoreStatusCache(shopifyDomain) {
     }
 }
 
+function formatStoreListRow(s, user = {}) {
+    const details = (s.details && typeof s.details === 'object') ? s.details : {};
+    return {
+        id: s.id,
+        store_name: s.store_name,
+        shopify_domain: s.shopify_domain,
+        source_url: s.source_url,
+        store_key: s.store_key,
+        status: s.status,
+        created_at: s.created_at,
+        details,
+        missing_scopes: Array.isArray(details.missing_scopes) ? details.missing_scopes : [],
+        webhook_status: details.webhook_status || null,
+        token_error: details.token_error || null,
+        user_name: user?.name || details.merchant_name || 'N/A',
+        user_email: user?.email || details.merchant_email || 'N/A',
+        user_phone: user?.phone || 'N/A'
+    };
+}
+
 async function listUsersAndStores({ search = '', status = 'all', page = 1, limit = 20 } = {}) {
     const offset = (Math.max(1, page) - 1) * limit;
     const cleanSearch = (search || '').toLowerCase().trim();
@@ -427,19 +447,7 @@ async function listUsersAndStores({ search = '', status = 'all', page = 1, limit
                 page,
                 limit,
                 has_more: offset + limit < all.length,
-                stores: paginated.map(s => ({
-                    id: s.id,
-                    store_name: s.store_name,
-                    shopify_domain: s.shopify_domain,
-                    source_url: s.source_url,
-                    store_key: s.store_key,
-                    status: s.status,
-                    created_at: s.created_at,
-                    details: s.details,
-                    user_name: s.user?.name || s.details?.merchant_name || 'N/A',
-                    user_email: s.user?.email || s.details?.merchant_email || 'N/A',
-                    user_phone: s.user?.phone || 'N/A'
-                }))
+                stores: paginated.map(s => formatStoreListRow(s, s.user || {}))
             };
         } catch (e) {
             console.error('[Database] listUsersAndStores Supabase error:', e.message);
@@ -473,22 +481,7 @@ async function listUsersAndStores({ search = '', status = 'all', page = 1, limit
         page,
         limit,
         has_more: offset + limit < total,
-        stores: paginated.map(s => {
-            const user = db.users.find(u => u.id === s.user_id) || {};
-            return {
-                id: s.id,
-                store_name: s.store_name,
-                shopify_domain: s.shopify_domain,
-                source_url: s.source_url,
-                store_key: s.store_key,
-                status: s.status,
-                created_at: s.created_at,
-                details: s.details,
-                user_name: user.name || s.details?.merchant_name || 'N/A',
-                user_email: user.email || s.details?.merchant_email || 'N/A',
-                user_phone: user.phone || 'N/A'
-            };
-        })
+        stores: paginated.map(s => formatStoreListRow(s, db.users.find(u => u.id === s.user_id) || {}))
     };
 }
 
@@ -547,6 +540,41 @@ async function getStoreById(storeId) {
     }
     const db = ensureLocalDb();
     return (db.stores || []).find(s => s.id === storeId) || null;
+}
+
+async function updateStoreDetails(storeId, detailsPatch = {}) {
+    const existing = await getStoreById(storeId);
+    if (!existing) {
+        const err = new Error('Store not found');
+        err.statusCode = 404;
+        throw err;
+    }
+
+    const mergedDetails = {
+        ...((existing.details && typeof existing.details === 'object') ? existing.details : {}),
+        ...detailsPatch
+    };
+
+    const hasSupabase = await isSupabaseAvailable();
+    if (hasSupabase) {
+        const { data } = await supabaseRequest(`stores?id=eq.${encodeURIComponent(storeId)}`, {
+            method: 'PATCH',
+            body: {
+                details: mergedDetails,
+                updated_at: new Date().toISOString()
+            }
+        });
+        return (data && data.length > 0) ? data[0] : { ...existing, details: mergedDetails };
+    }
+
+    const db = ensureLocalDb();
+    const store = (db.stores || []).find(s => s.id === storeId);
+    if (store) {
+        store.details = mergedDetails;
+        store.updated_at = new Date().toISOString();
+        saveLocalDb();
+    }
+    return store || { ...existing, details: mergedDetails };
 }
 
 async function deleteStore(storeId) {
@@ -778,6 +806,7 @@ module.exports = {
     listUsersAndStores,
     getStoreById,
     updateStoreStatus,
+    updateStoreDetails,
     deleteStore,
     saveStoreSetup,
     getDashboardStats,
