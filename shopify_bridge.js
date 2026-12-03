@@ -30,6 +30,13 @@ const {
 
 const SHOPIFY_API_VERSION = process.env.SHOPIFY_API_VERSION || '2024-01';
 
+const shopifyAgent = new https.Agent({
+    keepAlive: true,
+    maxSockets: 32,
+    maxFreeSockets: 8,
+    timeout: 30000
+});
+
 // Bounded in-memory deduplication for Shopify webhook retries (zero disk/DB)
 const processedOrders = new Map();
 const MAX_PROCESSED_CACHE = 1000;
@@ -77,6 +84,7 @@ function shopifyAdminRequest(shopDomain, accessToken, method, endpoint, body = n
             path: apiPath,
             method,
             headers,
+            agent: shopifyAgent,
             timeout: 15000
         }, (res) => {
             let resBody = '';
@@ -511,21 +519,15 @@ async function handleShopifyOrderWebhook(rawBodyBuffer, headers = {}, query = {}
  * Queries Shopify shop metadata and granted Admin API access scopes.
  */
 async function inspectShopifyAccessScopes(shopifyStore, shopifyToken) {
-    const shopRes = await shopifyAdminRequest(shopifyStore, shopifyToken, 'GET', 'shop.json');
-    const shop = shopRes.data?.shop || {};
+    const [shopRes, scopeRes] = await Promise.all([
+        shopifyAdminRequest(shopifyStore, shopifyToken, 'GET', 'shop.json'),
+        shopifyAdminRequest(shopifyStore, shopifyToken, 'GET', 'oauth/access_scopes.json').catch(() => null)
+    ]);
 
-    let scopes = [];
-    try {
-        const scopeRes = await shopifyAdminRequest(
-            shopifyStore,
-            shopifyToken,
-            'GET',
-            'oauth/access_scopes.json'
-        );
-        scopes = (scopeRes.data?.access_scopes || []).map(s => s.handle);
-    } catch {
-        scopes = [];
-    }
+    const shop = shopRes.data?.shop || {};
+    const scopes = scopeRes
+        ? (scopeRes.data?.access_scopes || []).map(s => s.handle)
+        : [];
 
     const hasDraftOrders = scopes.includes('write_draft_orders');
     const hasReadOrders = scopes.includes('read_orders') || scopes.includes('write_orders');
@@ -566,13 +568,7 @@ async function verifyMerchantSetupAndGenerateKey({
 
     const config = resolveMerchantConfig({ storeKey: cleanStoreKey });
 
-    // 1. Verify source store
-    const cats = await getCategories(config.source_url);
-    if (!Array.isArray(cats) || cats.length === 0) {
-        throw new HttpError(400, `Could not load catalog categories from ${config.source_url}. Verify this is a supported storefront.`);
-    }
-
-    // 2. Verify Shopify token format
+    // 1. Validate Shopify token format synchronously before network calls
     if (!config.shopify_token || !config.shopify_token.startsWith('shpat_')) {
         throw new HttpError(
             400,
@@ -580,14 +576,23 @@ async function verifyMerchantSetupAndGenerateKey({
         );
     }
 
-    // 3. Verify Shopify shop + access scopes
+    // 2. Verify source store and Shopify scopes concurrently (saves 1 full network RTT)
+    const [cats, scopeResult] = await Promise.all([
+        getCategories(config.source_url, { forceRefresh: true }),
+        inspectShopifyAccessScopes(config.shopify_store, config.shopify_token)
+    ]);
+
+    if (!Array.isArray(cats) || cats.length === 0) {
+        throw new HttpError(400, `Could not load catalog categories from ${config.source_url}. Verify this is a supported storefront.`);
+    }
+
     const {
         shop,
         scopes,
         hasReadOrders,
         readyForCheckout,
         missingScopes
-    } = await inspectShopifyAccessScopes(config.shopify_store, config.shopify_token);
+    } = scopeResult;
 
     // 4. Auto-register `orders/create` webhook if read_orders scope & public callback URL exist
     let webhookStatus = 'skipped_missing_read_orders_scope';

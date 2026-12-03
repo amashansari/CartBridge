@@ -1441,6 +1441,12 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
     let storesData = [];
     let allStoresCache = [];
     let pendingStoreAction = null;
+    let statsInFlight = null;
+    let storesInFlight = null;
+    let lastStatsAt = 0;
+    let lastStoresAt = 0;
+    let lastStoresFilter = '';
+    const ADMIN_CACHE_TTL_MS = 15000;
 
     function getMissingScopes(store) {
       if (Array.isArray(store?.missing_scopes)) return store.missing_scopes;
@@ -1529,7 +1535,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
         } else {
           showToast('All required Shopify scopes active');
         }
-        await loadStores();
+        await loadStores(true);
       } catch (err) {
         alert('Error: ' + err.message);
       } finally {
@@ -1553,15 +1559,21 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       }
       try {
         let issueCount = 0;
-        for (const s of list) {
-          const res = await fetch('/api/admin/stores/' + encodeURIComponent(s.id) + '/check-scopes', { method: 'POST' });
-          const json = await res.json();
-          const d = json.data || {};
-          if (d.token_error || (Array.isArray(d.missing_scopes) && d.missing_scopes.length > 0)) {
-            issueCount++;
+        const BATCH_SIZE = 5;
+        for (let i = 0; i < list.length; i += BATCH_SIZE) {
+          const batch = list.slice(i, i + BATCH_SIZE);
+          const batchResults = await Promise.all(batch.map(async (s) => {
+            const res = await fetch('/api/admin/stores/' + encodeURIComponent(s.id) + '/check-scopes', { method: 'POST' });
+            const json = await res.json();
+            return json.data || {};
+          }));
+          for (const d of batchResults) {
+            if (d.token_error || (Array.isArray(d.missing_scopes) && d.missing_scopes.length > 0)) {
+              issueCount++;
+            }
           }
         }
-        await loadStores();
+        await loadStores(true);
         showToast(issueCount > 0 ? (issueCount + ' store(s) need Shopify permissions') : 'All store scopes verified cleanly');
       } catch (err) {
         alert('Scope verification error: ' + err.message);
@@ -1611,42 +1623,63 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       });
     });
 
-    // Load Stats
-    async function loadStats() {
-      try {
-        const res = await fetch('/api/admin/stats');
-        const json = await res.json();
-        if (json.status === 'success') {
-          const d = json.data || {};
-          document.getElementById('statUsers').textContent = d.total_users ?? 0;
-          document.getElementById('statStores').textContent = d.total_stores ?? 0;
-          document.getElementById('statActive').textContent = d.active_stores ?? 0;
-          document.getElementById('statDisabled').textContent = d.disabled_stores ?? 0;
-        }
-      } catch (err) {
-        console.error('Failed to load stats:', err);
+    // Load Stats (coalesces concurrent calls & skips redundant tab-switch refetches)
+    async function loadStats(force = false) {
+      if (!force && lastStatsAt > 0 && (Date.now() - lastStatsAt < ADMIN_CACHE_TTL_MS)) {
+        return;
       }
+      if (statsInFlight) return statsInFlight;
+      statsInFlight = (async () => {
+        try {
+          const res = await fetch('/api/admin/stats');
+          const json = await res.json();
+          if (json.status === 'success') {
+            lastStatsAt = Date.now();
+            const d = json.data || {};
+            document.getElementById('statUsers').textContent = d.total_users ?? 0;
+            document.getElementById('statStores').textContent = d.total_stores ?? 0;
+            document.getElementById('statActive').textContent = d.active_stores ?? 0;
+            document.getElementById('statDisabled').textContent = d.disabled_stores ?? 0;
+          }
+        } catch (err) {
+          console.error('Failed to load stats:', err);
+        } finally {
+          statsInFlight = null;
+        }
+      })();
+      return statsInFlight;
     }
 
-    // Load Stores Directory
-    async function loadStores() {
-      try {
-        const statusParam = currentFilter === 'all' ? 'all' : currentFilter;
-        const res = await fetch('/api/admin/stores?status=' + encodeURIComponent(statusParam));
-        const json = await res.json();
-        if (json.status === 'success') {
-          storesData = (json.data && Array.isArray(json.data.stores)) ? json.data.stores : (Array.isArray(json.data) ? json.data : []);
-          if (currentFilter === 'all') {
-            allStoresCache = storesData;
-          }
-          const alertList = allStoresCache.length > 0 ? allStoresCache : storesData;
-          renderScopeAlerts(alertList);
-          renderStoresTable(storesData);
-          renderRecentStores(alertList.slice(0, 5));
-        }
-      } catch (err) {
-        console.error('Failed to load stores:', err);
+    // Load Stores Directory (coalesces concurrent calls & skips redundant tab-switch refetches)
+    async function loadStores(force = false) {
+      const statusParam = currentFilter === 'all' ? 'all' : currentFilter;
+      if (!force && lastStoresAt > 0 && lastStoresFilter === statusParam && (Date.now() - lastStoresAt < ADMIN_CACHE_TTL_MS)) {
+        return;
       }
+      if (storesInFlight) return storesInFlight;
+      storesInFlight = (async () => {
+        try {
+          const res = await fetch('/api/admin/stores?status=' + encodeURIComponent(statusParam));
+          const json = await res.json();
+          if (json.status === 'success') {
+            lastStoresAt = Date.now();
+            lastStoresFilter = statusParam;
+            storesData = (json.data && Array.isArray(json.data.stores)) ? json.data.stores : (Array.isArray(json.data) ? json.data : []);
+            if (currentFilter === 'all') {
+              allStoresCache = storesData;
+            }
+            const alertList = allStoresCache.length > 0 ? allStoresCache : storesData;
+            renderScopeAlerts(alertList);
+            renderStoresTable(storesData);
+            renderRecentStores(alertList.slice(0, 5));
+          }
+        } catch (err) {
+          console.error('Failed to load stores:', err);
+        } finally {
+          storesInFlight = null;
+        }
+      })();
+      return storesInFlight;
     }
 
     function renderRecentStores(list) {
@@ -1810,8 +1843,8 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
           throw new Error(json.message || 'Failed to delete store');
         }
         showToast('Store deleted and key permanently disabled');
-        loadStats();
-        loadStores();
+        loadStats(true);
+        loadStores(true);
       } catch (err) {
         alert('Error: ' + err.message);
       }
@@ -1834,7 +1867,8 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
               (newStatus === 'enabled' ? 'Active' : 'Off');
           }
           showToast('Store status updated: ' + newStatus);
-          loadStats();
+          loadStats(true);
+          lastStoresAt = 0;
         } else {
           throw new Error(json.message || 'Failed to update store');
         }
@@ -1904,8 +1938,8 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
 
         document.getElementById('generatedKeyOut').textContent = d.store_key;
         showToast(missingScopes.length > 0 ? 'Store saved with missing scopes warning' : 'Store successfully registered');
-        loadStats();
-        loadStores();
+        loadStats(true);
+        loadStores(true);
       } catch (err) {
         setupBox.className = 'setup-result err';
         setupBox.textContent = err.message;
@@ -1945,15 +1979,16 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       }
     });
 
-    // Initialize Active Tab
+    // Initialize Active Tab without triggering duplicate boot API calls
     const hash = window.location.hash.replace('#', '');
     if (hash && ['dashboard', 'stores', 'setup', 'settings'].includes(hash)) {
       switchTab(hash);
     } else {
       switchTab('dashboard');
     }
-    loadStats();
-    loadStores();
+    if (!['dashboard', 'stores'].includes(hash)) {
+      loadStores();
+    }
   </script>
 </body>
 </html>`;

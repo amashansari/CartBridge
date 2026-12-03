@@ -66,22 +66,14 @@ async function run(inputUrl) {
         return;
     }
 
-    // 2. Otherwise, fetch Categories and Home Data for the brand
-    console.log('1. Fetching Store Categories...');
-    const catRes = await get(`/api/categories?url=${encodeURIComponent(inputUrl)}`);
-    if (catRes.status === 'success') {
-        console.log(` Found ${catRes.total} categories:`);
-        catRes.data.slice(0, 8).forEach(c => console.log(`   - [ID: ${c.id}] ${c.name} (${c.slug})`));
-    }
-
-    console.log('\n2. Fetching Brand Homepage & Featured Products...');
+    // 2. Otherwise, fetch Brand Homepage Trending Products
+    console.log('Fetching Brand Homepage & Trending Products...');
     const homeRes = await get(`/api/home?url=${encodeURIComponent(inputUrl)}`);
     if (homeRes.status === 'success') {
         const h = homeRes.data;
-        console.log(` Store Name: ${h.store?.store_name || 'Brand Store'}`);
-        console.log(` Active Banners: ${h.banners?.length || 0}`);
-        console.log(` Featured Products (${h.featured_products?.length || 0}):`);
-        h.featured_products.slice(0, 5).forEach(p => {
+        const list = h.trending_products || h.featured_products || [];
+        console.log(` Trending Products (${list.length}):`);
+        list.slice(0, 5).forEach(p => {
             console.log(`   • ${p.name} - ₹${p.price} (${p.slug})`);
         });
     }

@@ -1,28 +1,38 @@
 /**
  * Universal Multi-Brand Catalog API Client
- * Automatic key discovery & dynamic tenant encryption.
+ * Automatic key discovery, dynamic tenant encryption, keep-alive connection pooling,
+ * and derived AES-GCM key caching.
  * Zero external dependencies (uses native Node.js crypto, https & http).
  */
 
 const https = require('https');
 const http = require('http');
 const { URL } = require('url');
+const { normalizeUrl } = require('./store_key');
+const dailyCache = require('./daily_cache');
 
-// Global cache for store configs: Map<hostname, { hostname, origin, keyString, lastDiscovered }>
-// Bounded with FIFO eviction to prevent memory exhaustion (DoS)
-const MAX_STORE_CACHE_SIZE = 500;
-const storeCache = new Map();
+// Pooled HTTP/HTTPS agents so repeat calls reuse persistent TLS sockets cleanly
+const httpAgent = new http.Agent({
+    keepAlive: true,
+    maxSockets: 64,
+    maxFreeSockets: 16,
+    timeout: 30000
+});
 
-function setStoreCache(hostname, config) {
-    if (storeCache.size >= MAX_STORE_CACHE_SIZE) {
-        const oldestKey = storeCache.keys().next().value;
-        storeCache.delete(oldestKey);
-    }
-    storeCache.set(hostname, config);
-}
+const httpsAgent = new https.Agent({
+    keepAlive: true,
+    maxSockets: 64,
+    maxFreeSockets: 16,
+    timeout: 30000
+});
+
+// Bounded cache for derived WebCrypto CryptoKey objects (saves repeat hex parsing & importKey per call)
+const MAX_KEY_CACHE_SIZE = 500;
+const derivedKeyCache = new Map();
 
 // Default fallback key (used widely across Cartpe/Selloship v4)
 const DEFAULT_KEY_STRING = 'a3fb7a9f4c8e1d0c5b2a6f9e7d4c8b0a1ffb9c411223344556677889900aabbccddeeffe2d';
+const FALLBACK_CONFIG_TTL_MS = 5 * 60 * 1000;
 
 // CDN base URLs
 const CDN = {
@@ -35,21 +45,28 @@ const CDN = {
 };
 
 /**
- * Fetches raw text from a URL (handles HTTP/HTTPS and 30x redirects).
+ * Fetches raw text from a URL (handles HTTP/HTTPS, bounded redirects, and pooled keep-alive).
  */
-function fetchText(targetUrl) {
+function fetchText(targetUrl, remainingRedirects = 5) {
     return new Promise((resolve, reject) => {
-        const client = targetUrl.startsWith('https') ? https : http;
+        const parsed = new URL(targetUrl);
+        const isHttps = parsed.protocol === 'https:';
+        const client = isHttps ? https : http;
         const req = client.get(targetUrl, {
             headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
-            timeout: 8000
+            agent: isHttps ? httpsAgent : httpAgent,
+            timeout: 5000
         }, (res) => {
             if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+                res.resume();
+                if (remainingRedirects <= 0) {
+                    return reject(new Error(`Too many redirects fetching ${targetUrl}`));
+                }
                 const nextUrl = new URL(res.headers.location, targetUrl).toString();
-                return resolve(fetchText(nextUrl));
+                return resolve(fetchText(nextUrl, remainingRedirects - 1));
             }
             let data = '';
-            res.on('data', chunk => data += chunk);
+            res.on('data', chunk => { data += chunk; });
             res.on('end', () => resolve(data));
         });
         req.on('timeout', () => {
@@ -62,78 +79,95 @@ function fetchText(targetUrl) {
 /**
  * Automatically discovers the encryption key and store config for ANY store URL.
  * Scans the store's HTML -> Vite JS bundle -> Extracts the AES-GCM key string.
+ * Cached per store origin until 12:00 AM IST (with 5-min fallback retry on transient failure).
  */
-async function getStoreConfig(storeUrl) {
+async function getStoreConfig(storeUrl, options = {}) {
     if (!storeUrl) {
         throw new Error('Store URL is required');
     }
 
-    let clean = storeUrl.trim();
-    if (!clean.startsWith('http')) {
-        clean = 'https://' + clean;
-    }
-
-    const parsed = new URL(clean);
+    const origin = normalizeUrl(storeUrl);
+    const parsed = new URL(origin);
     const hostname = parsed.hostname.toLowerCase();
-    const origin = parsed.origin;
+    const protocol = parsed.protocol;
+    const port = parsed.port ? Number(parsed.port) : (protocol === 'https:' ? 443 : 80);
 
-    // Check in-memory cache (valid for 6 hours)
-    const cached = storeCache.get(hostname);
-    if (cached && (Date.now() - cached.lastDiscovered < 6 * 60 * 60 * 1000)) {
-        return cached;
-    }
+    return dailyCache.getOrFetchDaily(
+        `store-config:${origin}`,
+        async () => {
+            try {
+                console.log(`[Auto-Discovery] Inspecting store bundle for: ${origin}`);
+                const html = await fetchText(origin);
 
-    try {
-        console.log(`[Auto-Discovery] Inspecting store bundle for: ${origin}`);
-        const html = await fetchText(origin);
+                // Find main script bundle: e.g. src="/assets/index-Zhr2Hoo0.js"
+                const scriptMatch = html.match(/src="(\/assets\/index-[a-zA-Z0-9_\-]+\.js)"/);
+                let keyString = DEFAULT_KEY_STRING;
 
-        // Find main script bundle: e.g. src="/assets/index-Zhr2Hoo0.js"
-        const scriptMatch = html.match(/src="(\/assets\/index-[a-zA-Z0-9_\-]+\.js)"/);
-        let keyString = DEFAULT_KEY_STRING;
+                if (scriptMatch) {
+                    const scriptUrl = `${origin}${scriptMatch[1]}`;
+                    const js = await fetchText(scriptUrl);
 
-        if (scriptMatch) {
-            const scriptUrl = `${origin}${scriptMatch[1]}`;
-            const js = await fetchText(scriptUrl);
+                    // Locate the 60-80 hex character encryption key
+                    const keyMatch = js.match(/"([a-f0-9]{60,80})"/);
+                    if (keyMatch) {
+                        keyString = keyMatch[1];
+                        console.log(`[Auto-Discovery] Successfully extracted key for ${hostname}`);
+                    }
+                }
 
-            // Locate the 60-80 hex character encryption key
-            const keyMatch = js.match(/"([a-f0-9]{60,80})"/);
-            if (keyMatch) {
-                keyString = keyMatch[1];
-                console.log(`[Auto-Discovery] Successfully extracted key for ${hostname}`);
+                return {
+                    hostname,
+                    protocol,
+                    port,
+                    origin,
+                    keyString,
+                    isFallback: false
+                };
+            } catch (err) {
+                console.warn(`[Auto-Discovery] Failed to inspect ${origin}, falling back to default key:`, err.message);
+                return {
+                    hostname,
+                    protocol,
+                    port,
+                    origin,
+                    keyString: DEFAULT_KEY_STRING,
+                    isFallback: true
+                };
             }
+        },
+        {
+            forceRefresh: Boolean(options?.forceRefresh),
+            ttlMs: (cfg) => (cfg?.isFallback ? FALLBACK_CONFIG_TTL_MS : null)
         }
-
-        const config = {
-            hostname,
-            origin,
-            keyString,
-            lastDiscovered: Date.now()
-        };
-
-        setStoreCache(hostname, config);
-        return config;
-
-    } catch (err) {
-        console.warn(`[Auto-Discovery] Failed to inspect ${origin}, falling back to default key:`, err.message);
-        const fallbackConfig = {
-            hostname,
-            origin,
-            keyString: DEFAULT_KEY_STRING,
-            lastDiscovered: Date.now()
-        };
-        setStoreCache(hostname, fallbackConfig);
-        return fallbackConfig;
-    }
+    );
 }
 
 /**
- * Derives the AES-GCM crypto key from the store's key string.
+ * Derives and caches the AES-GCM CryptoKey from the store's key string.
  */
-async function getDerivedKey(keyStr) {
+function getDerivedKey(keyStr) {
+    const existing = derivedKeyCache.get(keyStr);
+    if (existing) {
+        derivedKeyCache.delete(keyStr);
+        derivedKeyCache.set(keyStr, existing);
+        return existing;
+    }
+
     let hex = keyStr.slice(3, -3);
     hex = hex.slice(0, 32) + hex.slice(36);
     const rawKey = new Uint8Array(hex.match(/.{1,2}/g).map(g => parseInt(g, 16)));
-    return await crypto.subtle.importKey('raw', rawKey, 'AES-GCM', false, ['encrypt', 'decrypt']);
+    const keyPromise = crypto.subtle.importKey('raw', rawKey, 'AES-GCM', false, ['encrypt', 'decrypt'])
+        .catch((err) => {
+            derivedKeyCache.delete(keyStr);
+            throw err;
+        });
+
+    if (derivedKeyCache.size >= MAX_KEY_CACHE_SIZE) {
+        const oldestKey = derivedKeyCache.keys().next().value;
+        derivedKeyCache.delete(oldestKey);
+    }
+    derivedKeyCache.set(keyStr, keyPromise);
+    return keyPromise;
 }
 
 /**
@@ -198,7 +232,7 @@ function buildCookieHeader(cookies) {
 }
 
 /**
- * Sends an encrypted POST request to any brand store.
+ * Sends an encrypted POST request to any brand store using pooled keep-alive sockets.
  * @param {string} storeUrl - Target store URL (e.g. 'https://supplier-store.com')
  * @param {string} endpoint - API route (e.g. 'all-category', 'category-products')
  * @param {object} payload - Plain JSON body
@@ -210,7 +244,7 @@ async function dynamicApiRequest(storeUrl, endpoint, payload = {}, isMultipart =
     const encrypted = await encrypt(payload, storeConfig.keyString);
 
     return new Promise((resolve, reject) => {
-        let headers = {
+        const headers = {
             'Accept': 'application/json',
             'X-Tenant-Host': storeConfig.hostname,
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
@@ -245,17 +279,20 @@ async function dynamicApiRequest(storeUrl, endpoint, payload = {}, isMultipart =
 
         headers['Content-Length'] = bodyBuffer.length;
 
-        const req = https.request({
+        const isHttps = storeConfig.protocol !== 'http:';
+        const transport = isHttps ? https : http;
+        const req = transport.request({
             hostname: storeConfig.hostname,
-            port: 443,
+            port: storeConfig.port || 443,
             path: `/api/${endpoint.replace(/^\//, '')}`,
             method: 'POST',
             headers,
+            agent: isHttps ? httpsAgent : httpAgent,
             timeout: 15000
         }, (res) => {
             let resBody = '';
             const setCookies = parseSetCookieHeaders(res.headers['set-cookie']);
-            res.on('data', chunk => resBody += chunk);
+            res.on('data', chunk => { resBody += chunk; });
             res.on('end', async () => {
                 try {
                     const parsed = JSON.parse(resBody);
@@ -282,6 +319,10 @@ async function dynamicApiRequest(storeUrl, endpoint, payload = {}, isMultipart =
     });
 }
 
+function clearStoreConfigCacheForTests() {
+    derivedKeyCache.clear();
+}
+
 module.exports = {
     dynamicApiRequest,
     getStoreConfig,
@@ -289,5 +330,6 @@ module.exports = {
     decrypt,
     parseSetCookieHeaders,
     buildCookieHeader,
+    clearStoreConfigCacheForTests,
     CDN
 };

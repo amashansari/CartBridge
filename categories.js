@@ -4,59 +4,47 @@
  */
 
 const { dynamicApiRequest, CDN } = require('./client');
+const dailyCache = require('./daily_cache');
+const { normalizeUrl } = require('./store_key');
 
 /**
  * Fetches all product categories for a given store URL.
+ * Cached per store and refreshed once daily at 12:00 AM IST.
  * @param {string} storeUrl
+ * @param {object} [options] - Optional { forceRefresh }
  */
-async function getCategories(storeUrl) {
+async function getCategories(storeUrl, options = {}) {
     if (!storeUrl) {
         throw new Error('Source store URL is required');
     }
-    const response = await dynamicApiRequest(storeUrl, 'all-category', {}, true);
+    const origin = normalizeUrl(storeUrl);
 
-    if (!response.data || !response.data.success) {
-        throw new Error(response.data?.message || `Failed to fetch categories (HTTP ${response.status})`);
-    }
+    return dailyCache.getOrFetchDaily(
+        `categories:${origin}`,
+        async () => {
+            const response = await dynamicApiRequest(origin, 'all-category', {}, true);
 
-    const rawCategories = response.data?.data?.categories || [];
+            if (!response.data || !response.data.success) {
+                throw new Error(response.data?.message || `Failed to fetch categories (HTTP ${response.status})`);
+            }
 
-    return rawCategories.map(cat => ({
-        id: cat.category_id,
-        name: cat.category_name,
-        slug: cat.slug,
-        image_url: cat.image ? `${CDN.CATEGORY_IMG}${cat.image}` : null,
-        type: cat.type || 'category'
-    }));
-}
+            const rawCategories = response.data?.data?.categories || [];
 
-/**
- * Fetches the navigation hierarchy.
- * @param {string} storeUrl
- */
-async function getCategoryTree(storeUrl) {
-    if (!storeUrl) {
-        throw new Error('Source store URL is required');
-    }
-    const response = await dynamicApiRequest(storeUrl, 'header-menu-category', {}, true);
-
-    if (!response.data || !response.data.status) {
-        throw new Error(response.data?.message || `Failed to fetch category tree (HTTP ${response.status})`);
-    }
-
-    const menu = response.data?.data || [];
-    return menu.map(item => ({
-        id: item.category_id,
-        name: item.category_name,
-        children: (item.child_categories || []).map(child => ({
-            id: child.category_id,
-            name: child.category_name,
-            slug: child.slug || null
-        }))
-    }));
+            return rawCategories.map(cat => ({
+                id: cat.category_id,
+                name: cat.category_name,
+                slug: cat.slug,
+                image_url: cat.image ? `${CDN.CATEGORY_IMG}${cat.image}` : null,
+                type: cat.type || 'category'
+            }));
+        },
+        {
+            forceRefresh: Boolean(options?.forceRefresh),
+            shouldCache: (cats) => Array.isArray(cats)
+        }
+    );
 }
 
 module.exports = {
-    getCategories,
-    getCategoryTree
+    getCategories
 };
