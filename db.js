@@ -41,19 +41,10 @@ const SUPABASE_KEY = process.env.SUPABASE_KEY || '';
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'amash@gmail.com').toLowerCase().trim();
 const ADMIN_INITIAL_PASSWORD = process.env.ADMIN_INITIAL_PASSWORD || 'Amash@(#%(';
 
-// Pooled keep-alive agent for Supabase HTTPS REST calls
-const supabaseAgent = new https.Agent({
-    keepAlive: true,
-    maxSockets: 32,
-    maxFreeSockets: 8,
-    timeout: 30000
-});
-
 // In-memory cache for store enabled/disabled status & revoked keys
 const STATUS_CACHE_TTL_MS = 60 * 1000; // 60 seconds
 const MAX_STATUS_CACHE_SIZE = 1000;
 const storeStatusCache = new Map();
-const verifyAccessInFlight = new Map();
 const MAX_REVOKED_CACHE_SIZE = 5000;
 const revokedKeyCache = new Set();
 
@@ -111,7 +102,7 @@ function supabaseRequest(endpointPath, options = {}) {
             ...(options.headers || {})
         };
 
-        const req = https.request(fullUrl, { method, headers, agent: supabaseAgent, timeout: 8000 }, (res) => {
+        const req = https.request(fullUrl, { method, headers, timeout: 8000 }, (res) => {
             let data = '';
             res.on('data', chunk => data += chunk);
             res.on('end', () => {
@@ -339,85 +330,60 @@ async function verifyStoreAccess(shopifyDomain, storeKey = '') {
         return { allowed: cached.allowed, code: cached.code, message: cached.message };
     }
 
-    if (verifyAccessInFlight.has(cacheKey)) {
-        return await verifyAccessInFlight.get(cacheKey);
+    if (keyHash && await isKeyRevoked(storeKey)) {
+        const res = {
+            allowed: false,
+            code: 'STORE_KEY_REVOKED',
+            message: 'This store key has been permanently disabled and cannot be used.'
+        };
+        setStatusCache(cacheKey, res);
+        return res;
     }
 
-    const checkPromise = (async () => {
-        let result = { allowed: true };
-        let shouldCache = true;
-        const hasSupabase = await isSupabaseAvailable();
+    let result = { allowed: true };
+    let shouldCache = true;
+    const hasSupabase = await isSupabaseAvailable();
 
-        if (hasSupabase) {
+    if (hasSupabase) {
+        if (clean) {
             try {
-                // Run key-revocation check and domain-status check in parallel (1 RTT instead of 2)
-                const [revoked, storeRes] = await Promise.all([
-                    keyHash ? isKeyRevoked(storeKey) : Promise.resolve(false),
-                    clean
-                        ? supabaseRequest(`stores?shopify_domain=eq.${encodeURIComponent(clean)}&select=status&limit=1`)
-                        : Promise.resolve({ data: null })
-                ]);
-
-                if (revoked) {
+                const { data } = await supabaseRequest(`stores?shopify_domain=eq.${encodeURIComponent(clean)}&select=status&limit=1`);
+                if (data && data.length > 0) {
+                    if (data[0].status !== 'enabled') {
+                        result = {
+                            allowed: false,
+                            code: 'STORE_DISABLED',
+                            message: 'This store has been suspended or disabled by the administrator. Please contact support.'
+                        };
+                    }
+                } else if (keyHash) {
                     result = {
                         allowed: false,
                         code: 'STORE_KEY_REVOKED',
-                        message: 'This store key has been permanently disabled and cannot be used.'
+                        message: 'This store has been deleted and its store key is permanently disabled.'
                     };
-                } else if (clean) {
-                    const data = storeRes?.data;
-                    if (data && data.length > 0) {
-                        if (data[0].status !== 'enabled') {
-                            result = {
-                                allowed: false,
-                                code: 'STORE_DISABLED',
-                                message: 'This store has been suspended or disabled by the administrator. Please contact support.'
-                            };
-                        }
-                    } else if (keyHash) {
-                        result = {
-                            allowed: false,
-                            code: 'STORE_KEY_REVOKED',
-                            message: 'This store has been deleted and its store key is permanently disabled.'
-                        };
-                    }
                 }
             } catch (e) {
                 shouldCache = false;
                 console.error('[Database] verifyStoreAccess error:', e.message);
             }
-        } else {
-            if (keyHash && await isKeyRevoked(storeKey)) {
-                result = {
-                    allowed: false,
-                    code: 'STORE_KEY_REVOKED',
-                    message: 'This store key has been permanently disabled and cannot be used.'
-                };
-            } else if (clean) {
-                const db = ensureLocalDb();
-                const store = db.stores.find(s => canonicalDomain(s.shopify_domain) === clean);
-                if (store && store.status !== 'enabled') {
-                    result = {
-                        allowed: false,
-                        code: 'STORE_DISABLED',
-                        message: 'This store has been suspended or disabled by the administrator. Please contact support.'
-                    };
-                }
-            }
         }
+    } else if (clean) {
+        const db = ensureLocalDb();
+        const store = db.stores.find(s => canonicalDomain(s.shopify_domain) === clean);
+        if (store && store.status !== 'enabled') {
+            result = {
+                allowed: false,
+                code: 'STORE_DISABLED',
+                message: 'This store has been suspended or disabled by the administrator. Please contact support.'
+            };
+        }
+    }
 
-        if (shouldCache) {
-            setStatusCache(cacheKey, result);
-        }
-        return result;
-    })().finally(() => {
-        if (verifyAccessInFlight.get(cacheKey) === checkPromise) {
-            verifyAccessInFlight.delete(cacheKey);
-        }
-    });
-
-    verifyAccessInFlight.set(cacheKey, checkPromise);
-    return await checkPromise;
+    if (shouldCache) {
+        setStatusCache(cacheKey, result);
+    }
+    return result;
 }
 
 async function isStoreEnabled(shopifyDomain, storeKey = '') {

@@ -4,8 +4,7 @@
   "description": "Universal Multi-Brand E-Commerce Catalog Gateway for Render & Shopify",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js",
-    "test": "node --test tests/daily_cache.test.js"
+    "start": "node server.js"
   },
   "engines": {
     "node": ">=20.0.0"

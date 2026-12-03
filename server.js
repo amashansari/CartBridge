@@ -11,7 +11,6 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const url = require('url');
-const zlib = require('zlib');
 
 // Lightweight zero-dependency .env loader (Render env vars take priority if already set)
 (function loadLocalEnv() {
@@ -38,8 +37,9 @@ const zlib = require('zlib');
     }
 })();
 
+const { getCategories, getCategoryTree } = require('./categories');
 const { dynamicApiRequest } = require('./client');
-const { getHomePageData, getFeaturedProducts, normalizeProduct, normalizeSort } = require('./home');
+const { getHomePageData, getBanners, normalizeProduct, normalizeSort } = require('./home');
 const { getProductDetail } = require('./product');
 const { getProductsByCategory } = require('./category_products');
 const { searchProducts } = require('./search');
@@ -74,7 +74,6 @@ const {
 const { renderSetupPage } = require('./setup_ui');
 const db = require('./db');
 const auth = require('./auth');
-const dailyCache = require('./daily_cache');
 const { renderAdminLoginPage, renderAdminDashboardPage } = require('./admin_ui');
 
 const PORT = process.env.PORT || 3000;
@@ -125,52 +124,23 @@ function getClientIp(req) {
     return req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress || '127.0.0.1';
 }
 
-const NO_STORE_HEADER = { 'Cache-Control': 'no-store' };
-
-function getDailyCacheHeader() {
-    return { 'Cache-Control': `private, max-age=${dailyCache.getSecondsUntilIstMidnight()}` };
-}
-
-function sendEncodedResponse(res, statusCode, contentType, textStr, extraHeaders = {}) {
-    const rawBuf = Buffer.from(textStr, 'utf8');
-    const acceptEncoding = String(res.req?.headers?.['accept-encoding'] || '');
-    const headers = {
+function sendJson(res, statusCode, data) {
+    const jsonStr = JSON.stringify(data, null, 2);
+    res.writeHead(statusCode, {
         ...SECURITY_HEADERS,
-        ...extraHeaders,
-        'Content-Type': contentType
-    };
-
-    if (rawBuf.length >= 1024 && /\bgzip\b/i.test(acceptEncoding)) {
-        zlib.gzip(rawBuf, (err, gzBuf) => {
-            if (res.writableEnded || res.destroyed) return;
-            if (err) {
-                res.writeHead(statusCode, { ...headers, 'Content-Length': rawBuf.length });
-                return res.end(rawBuf);
-            }
-            res.writeHead(statusCode, {
-                ...headers,
-                'Content-Encoding': 'gzip',
-                'Vary': 'Accept-Encoding',
-                'Content-Length': gzBuf.length
-            });
-            res.end(gzBuf);
-        });
-        return;
-    }
-
-    res.writeHead(statusCode, { ...headers, 'Content-Length': rawBuf.length });
-    res.end(rawBuf);
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(jsonStr)
+    });
+    res.end(jsonStr);
 }
 
-function sendJson(res, statusCode, data, extraHeaders = {}) {
-    const jsonStr = process.env.PRETTY_JSON === '1'
-        ? JSON.stringify(data, null, 2)
-        : JSON.stringify(data);
-    sendEncodedResponse(res, statusCode, 'application/json', jsonStr, extraHeaders);
-}
-
-function sendHtml(res, statusCode, htmlStr, extraHeaders = {}) {
-    sendEncodedResponse(res, statusCode, 'text/html; charset=utf-8', htmlStr, extraHeaders);
+function sendHtml(res, statusCode, htmlStr) {
+    res.writeHead(statusCode, {
+        ...SECURITY_HEADERS,
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Length': Buffer.byteLength(htmlStr)
+    });
+    res.end(htmlStr);
 }
 
 function readRawBody(req, maxBytes = 2 * 1024 * 1024) {
@@ -314,7 +284,7 @@ const server = http.createServer(async (req, res) => {
 
         // Health Check
         if (pathname === '/health' && req.method === 'GET') {
-            return sendJson(res, 200, { status: 'healthy', uptime: process.uptime() }, NO_STORE_HEADER);
+            return sendJson(res, 200, { status: 'healthy', uptime: process.uptime() });
         }
 
         // ============================================================
@@ -390,7 +360,7 @@ const server = http.createServer(async (req, res) => {
             const admin = requireAdmin(req, res);
             if (!admin) return;
             const stats = await db.getDashboardStats();
-            return sendJson(res, 200, { status: 'success', data: stats }, NO_STORE_HEADER);
+            return sendJson(res, 200, { status: 'success', data: stats });
         }
 
         // Admin API: List Users & Stores
@@ -403,7 +373,7 @@ const server = http.createServer(async (req, res) => {
                 page: parseInt(query.page, 10) || 1,
                 limit: parseInt(query.limit, 10) || 50
             });
-            return sendJson(res, 200, { status: 'success', data: result }, NO_STORE_HEADER);
+            return sendJson(res, 200, { status: 'success', data: result });
         }
 
         // Admin API: Store Connectivity Toggle (Enable/Disable)
@@ -577,42 +547,21 @@ const server = http.createServer(async (req, res) => {
         }
 
         // ============================================================
-        // CATALOG READ ROUTES (Dynamic collection/search/product; daily cache for Trending & Categories)
+        // CATALOG READ ROUTES (Unchanged behavior)
         // ============================================================
         if (pathname === '/api/products' && req.method === 'GET') {
             if (query.category) {
                 const result = await getProductsByCategory(storeUrl, query.category, query);
-                return sendJson(res, 200, { status: 'success', data: result }, NO_STORE_HEADER);
+                return sendJson(res, 200, { status: 'success', data: result });
             }
             if (query.q || query.query) {
                 const result = await searchProducts(storeUrl, query.q || query.query, query);
-                return sendJson(res, 200, { status: 'success', data: result }, NO_STORE_HEADER);
+                return sendJson(res, 200, { status: 'success', data: result });
             }
 
             const page = Math.max(1, parseInt(query.page, 10) || 1);
             const limit = Math.min(100, Math.max(1, parseInt(query.limit || query.per_page, 10) || 20));
             const sort = normalizeSort(query.sort || query.orderby);
-
-            const rawSort = String(query.sort || query.orderby || '').toLowerCase().trim();
-            const hasFilterParams = Boolean(
-                (query.brand || query.search || query.search_key || '').trim() ||
-                (query.minPrice !== undefined && query.minPrice !== '') ||
-                (query.maxPrice !== undefined && query.maxPrice !== '') ||
-                query.size || query.sizes || query.size_id
-            );
-
-            // Serve Home Page trending widget (?sort=new&limit=8) from daily 12:00 AM IST per-store Trending cache
-            if (rawSort === 'new' && page === 1 && limit === 8 && !hasFilterParams) {
-                const products = await getFeaturedProducts(storeUrl, 8);
-                return sendJson(res, 200, {
-                    status: 'success',
-                    data: {
-                        store_url: storeUrl,
-                        pagination: { page: 1, limit: 8, total_in_stock: products.length, has_more: products.length >= 8 },
-                        products
-                    }
-                }, getDailyCacheHeader());
-            }
 
             const payload = { page, per_page: limit, orderby: sort, with_count: 1 };
             if (query.minPrice !== undefined && query.minPrice !== '') payload.min_price = Number(query.minPrice);
@@ -645,20 +594,20 @@ const server = http.createServer(async (req, res) => {
                     pagination: { page, limit, total_in_stock: total, has_more: page * limit < total },
                     products
                 }
-            }, NO_STORE_HEADER);
+            });
         }
 
         if (pathname === '/api/search' && req.method === 'GET') {
             const searchTerm = query.q || query.query || query.search || '';
             const result = await searchProducts(storeUrl, searchTerm, query);
-            return sendJson(res, 200, { status: 'success', data: result }, NO_STORE_HEADER);
+            return sendJson(res, 200, { status: 'success', data: result });
         }
 
         const categoryMatch = pathname.match(/^\/api\/categor(?:y|ies)\/([^\/]+)\/products$/);
         if (categoryMatch && req.method === 'GET') {
             const identifier = decodeURIComponent(categoryMatch[1]);
             const result = await getProductsByCategory(storeUrl, identifier, query);
-            return sendJson(res, 200, { status: 'success', data: result }, NO_STORE_HEADER);
+            return sendJson(res, 200, { status: 'success', data: result });
         }
 
         if (pathname === '/api/product' && req.method === 'GET') {
@@ -668,18 +617,33 @@ const server = http.createServer(async (req, res) => {
             }
             const overrideStore = query.store ? normalizeUrl(query.store) : (String(target).startsWith('http') ? null : storeUrl);
             const product = await getProductDetail(target, overrideStore);
-            return sendJson(res, 200, { status: 'success', data: product }, NO_STORE_HEADER);
+            return sendJson(res, 200, { status: 'success', data: product });
         }
 
         if (pathname.startsWith('/api/product/') && req.method === 'GET') {
             const pathSlug = decodeURIComponent(pathname.replace('/api/product/', ''));
             const product = await getProductDetail(pathSlug, storeUrl);
-            return sendJson(res, 200, { status: 'success', data: product }, NO_STORE_HEADER);
+            return sendJson(res, 200, { status: 'success', data: product });
         }
 
         if (pathname === '/api/home' && req.method === 'GET') {
             const homeData = await getHomePageData(storeUrl);
-            return sendJson(res, 200, { status: 'success', data: homeData }, getDailyCacheHeader());
+            return sendJson(res, 200, { status: 'success', data: homeData });
+        }
+
+        if (pathname === '/api/home/banners' && req.method === 'GET') {
+            const banners = await getBanners(storeUrl);
+            return sendJson(res, 200, { status: 'success', total: banners.length, data: banners });
+        }
+
+        if (pathname === '/api/categories' && req.method === 'GET') {
+            const categories = await getCategories(storeUrl);
+            return sendJson(res, 200, { status: 'success', total: categories.length, data: categories });
+        }
+
+        if (pathname === '/api/categories/tree' && req.method === 'GET') {
+            const tree = await getCategoryTree(storeUrl);
+            return sendJson(res, 200, { status: 'success', total: tree.length, data: tree });
         }
 
         // ============================================================
@@ -689,7 +653,7 @@ const server = http.createServer(async (req, res) => {
             checkRateLimit(`otp_send_${getClientIp(req)}_${body.mobile_no || ''}`, 5, 60000);
             const { session } = await resolveShopperAndMerchant(req, query, body);
             const result = await sendOtp(session, { mobile_no: body.mobile_no, resend: body.resend });
-            return sendJson(res, 200, { status: 'success', data: result }, NO_STORE_HEADER);
+            return sendJson(res, 200, { status: 'success', data: result });
         }
 
         if (pathname === '/api/auth/verify-otp' && req.method === 'POST') {
@@ -703,13 +667,13 @@ const server = http.createServer(async (req, res) => {
                     session_token: result.session_token,
                     message: result.message
                 }
-            }, NO_STORE_HEADER);
+            });
         }
 
         if (pathname === '/api/auth/me' && req.method === 'GET') {
             const { session } = await resolveShopperAndMerchant(req, query, body);
             if (!session.isAuthenticated) {
-                return sendJson(res, 200, { status: 'success', data: { authenticated: false, user: null, address: null } }, NO_STORE_HEADER);
+                return sendJson(res, 200, { status: 'success', data: { authenticated: false, user: null, address: null } });
             }
             const profile = await getSavedAddress(session);
             return sendJson(res, 200, {
@@ -720,7 +684,7 @@ const server = http.createServer(async (req, res) => {
                     address: profile.address,
                     session_token: profile.session_token
                 }
-            }, NO_STORE_HEADER);
+            });
         }
 
         if (pathname === '/api/geo/pincode' && req.method === 'GET') {
@@ -733,7 +697,7 @@ const server = http.createServer(async (req, res) => {
             return sendJson(res, 200, {
                 status: 'success',
                 data: geo || { city: '', state: '' }
-            }, getDailyCacheHeader());
+            });
         }
 
         // ============================================================
@@ -749,7 +713,7 @@ const server = http.createServer(async (req, res) => {
                     authenticated: result.session.isAuthenticated,
                     session_token: result.session_token
                 }
-            }, NO_STORE_HEADER);
+            });
         }
 
         if (pathname === '/api/cart/add' && req.method === 'POST') {
@@ -769,7 +733,7 @@ const server = http.createServer(async (req, res) => {
                     ...result.cart,
                     session_token: result.session_token
                 }
-            }, NO_STORE_HEADER);
+            });
         }
 
         if (pathname === '/api/cart/update' && req.method === 'POST') {
@@ -784,7 +748,7 @@ const server = http.createServer(async (req, res) => {
                     ...result.cart,
                     session_token: result.session_token
                 }
-            }, NO_STORE_HEADER);
+            });
         }
 
         if (pathname === '/api/cart/remove' && req.method === 'POST') {
@@ -798,7 +762,7 @@ const server = http.createServer(async (req, res) => {
                     ...result.cart,
                     session_token: result.session_token
                 }
-            }, NO_STORE_HEADER);
+            });
         }
 
         // ============================================================
@@ -810,13 +774,13 @@ const server = http.createServer(async (req, res) => {
                 page: query.page,
                 orderBy: query.orderBy || 'desc'
             });
-            return sendJson(res, 200, { status: 'success', data: result }, NO_STORE_HEADER);
+            return sendJson(res, 200, { status: 'success', data: result });
         }
 
         if (pathname === '/api/orders/cancel' && req.method === 'POST') {
             const { session } = await resolveShopperAndMerchant(req, query, body);
             const result = await cancelOrder(session, { order_id: body.order_id });
-            return sendJson(res, 200, { status: 'success', data: result }, NO_STORE_HEADER);
+            return sendJson(res, 200, { status: 'success', data: result });
         }
 
         // ============================================================
@@ -828,7 +792,7 @@ const server = http.createServer(async (req, res) => {
                 payment_mode: body.payment_mode || 'cod',
                 shipping_address: body.shipping_address || null
             });
-            return sendJson(res, 200, { status: 'success', data: draft }, NO_STORE_HEADER);
+            return sendJson(res, 200, { status: 'success', data: draft });
         }
 
         if (pathname === '/api/checkout/order' && req.method === 'POST') {
@@ -847,7 +811,7 @@ const server = http.createServer(async (req, res) => {
                     order: placed.source_response,
                     session_token: placed.session_token
                 }
-            }, NO_STORE_HEADER);
+            });
         }
 
         if (pathname === '/api/checkout/prepaid/init' && req.method === 'POST') {
@@ -861,7 +825,7 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 404, {
             status: 'error',
             message: `Endpoint not found: ${req.method} ${pathname}`
-        }, NO_STORE_HEADER);
+        });
 
     } catch (err) {
         const statusCode = err.statusCode || 500;
@@ -881,7 +845,7 @@ const server = http.createServer(async (req, res) => {
             status: 'error',
             message: clientMessage,
             ...(err.details ? { details: err.details } : {})
-        }, NO_STORE_HEADER);
+        });
     }
 });
 

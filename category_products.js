@@ -7,9 +7,26 @@ const { dynamicApiRequest } = require('./client');
 const { getCategories } = require('./categories');
 const { normalizeProduct, normalizeSort } = require('./home');
 
+// Cache categories per store domain with bounded size to prevent memory exhaustion (DoS)
+const MAX_CATEGORY_CACHE_SIZE = 500;
+const categoryCache = new Map();
+
+async function getCachedCategories(storeUrl) {
+    const cached = categoryCache.get(storeUrl);
+    if (cached && (Date.now() - cached.time < 60 * 60 * 1000)) {
+        return cached.data;
+    }
+    const data = await getCategories(storeUrl);
+    if (categoryCache.size >= MAX_CATEGORY_CACHE_SIZE) {
+        const oldestKey = categoryCache.keys().next().value;
+        categoryCache.delete(oldestKey);
+    }
+    categoryCache.set(storeUrl, { data, time: Date.now() });
+    return data;
+}
+
 /**
- * Fetches live products belonging to a specific category in any store.
- * Category resolution reuses the per-store daily category cache; products always fetch live.
+ * Fetches products belonging to a specific category in any store.
  */
 async function getProductsByCategory(storeUrl, categorySlugOrId, options = {}) {
     if (!storeUrl) {
@@ -19,7 +36,7 @@ async function getProductsByCategory(storeUrl, categorySlugOrId, options = {}) {
     const limit = Math.min(100, Math.max(1, parseInt(options.limit || options.per_page, 10) || 20));
     const sort = normalizeSort(options.sort || options.orderby);
 
-    const allCategories = await getCategories(storeUrl);
+    const allCategories = await getCachedCategories(storeUrl);
 
     let matchedCategory = null;
 

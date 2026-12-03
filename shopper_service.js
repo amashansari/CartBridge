@@ -9,7 +9,6 @@
 const https = require('https');
 const { dynamicApiRequest } = require('./client');
 const { getProductDetail } = require('./product');
-const dailyCache = require('./daily_cache');
 const {
     HttpError,
     normalizeUrl,
@@ -475,35 +474,28 @@ function fetchPublicPostalPincode(cleanPin) {
 
 /**
  * Resolves city/state from 6-digit Indian pincode via authenticated source store or public fallback.
- * Pure static geographic data, cached per 6-digit pincode until 12:00 AM IST.
  */
 async function lookupPincode(storeUrl, pincode, session = null) {
     const cleanPin = String(pincode || '').replace(/\D/g, '');
     if (!/^\d{6}$/.test(cleanPin)) return null;
 
-    return dailyCache.getOrFetchDaily(
-        `pincode:${cleanPin}`,
-        async () => {
-            if (session?.token) {
-                try {
-                    const call = await sourceAuthenticatedCall(session, 'get-geo-location', { pincode: cleanPin });
-                    const d = call.data?.data;
-                    if (call.data?.status && d) {
-                        const city = String(d.city || d.city_name || d.district || '').trim();
-                        const state = String(d.state || d.state_name || '').trim();
-                        if (city || state) {
-                            return { city, state };
-                        }
-                    }
-                } catch {
-                    // Fall through to public postal lookup
+    if (session?.token) {
+        try {
+            const call = await sourceAuthenticatedCall(session, 'get-geo-location', { pincode: cleanPin });
+            const d = call.data?.data;
+            if (call.data?.status && d) {
+                const city = String(d.city || d.city_name || d.district || '').trim();
+                const state = String(d.state || d.state_name || '').trim();
+                if (city || state) {
+                    return { city, state };
                 }
             }
+        } catch {
+            // Fall through to public postal lookup
+        }
+    }
 
-            return await fetchPublicPostalPincode(cleanPin);
-        },
-        { shouldCache: (geo) => Boolean(geo && (geo.city || geo.state)) }
-    );
+    return await fetchPublicPostalPincode(cleanPin);
 }
 
 /**
