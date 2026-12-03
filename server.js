@@ -38,7 +38,7 @@ const url = require('url');
 })();
 
 const { getCategories, getCategoryTree } = require('./categories');
-const { dynamicApiRequest } = require('./client');
+const { dynamicApiRequest, discoverStorePublicConfig } = require('./client');
 const { getHomePageData, getBanners, normalizeProduct, normalizeSort } = require('./home');
 const { getProductDetail } = require('./product');
 const { getProductsByCategory } = require('./category_products');
@@ -239,6 +239,28 @@ function requireAdmin(req, res) {
     return admin;
 }
 
+function assertPublicBootstrapSafe(payload) {
+    const serialized = JSON.stringify(payload || {});
+    const secretLiterals = [
+        process.env.MASTER_KEY,
+        process.env.SUPABASE_KEY,
+        process.env.SHOPIFY_ADMIN_TOKEN,
+        process.env.SHOPIFY_ACCESS_TOKEN,
+        process.env.SHOPIFY_WEBHOOK_SECRET,
+        process.env.ADMIN_INITIAL_PASSWORD
+    ].filter(v => v && String(v).trim().length >= 6);
+
+    for (const secret of secretLiterals) {
+        if (serialized.includes(String(secret).trim())) {
+            throw new HttpError(500, 'Security validation failed on public bootstrap payload');
+        }
+    }
+    if (/(?:shpat_|shpss_|cb_key_v1_|cb_adm_v1_|scrypt:)/.test(serialized)) {
+        throw new HttpError(500, 'Security validation failed on public bootstrap payload');
+    }
+    return payload;
+}
+
 const server = http.createServer(async (req, res) => {
     if (req.method === 'OPTIONS') {
         res.writeHead(204, CORS_HEADERS);
@@ -257,6 +279,21 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/robots.txt') {
         res.writeHead(200, { 'Content-Type': 'text/plain' });
         return res.end('User-agent: *\nDisallow: /admin\n');
+    }
+    if (pathname === '/cb-storefront.js' && req.method === 'GET') {
+        try {
+            const sdkPath = path.join(__dirname, 'storefront_direct.js');
+            const sdkBody = fs.readFileSync(sdkPath, 'utf8');
+            res.writeHead(200, {
+                ...SECURITY_HEADERS,
+                'Content-Type': 'application/javascript; charset=utf-8',
+                'Cache-Control': 'public, max-age=300',
+                'Content-Length': Buffer.byteLength(sdkBody)
+            });
+            return res.end(sdkBody);
+        } catch (err) {
+            return sendJson(res, 500, { status: 'error', message: 'Failed to load storefront direct client' });
+        }
     }
 
     try {
@@ -626,6 +663,30 @@ const server = http.createServer(async (req, res) => {
             return sendJson(res, 200, { status: 'success', data: product });
         }
 
+        if (pathname === '/api/storefront/bootstrap' && req.method === 'GET') {
+            const publicConfig = await discoverStorePublicConfig(storeUrl);
+            const originBase = publicConfig.store_url;
+            const bootstrapPayload = assertPublicBootstrapSafe({
+                store_url: originBase,
+                aes_key: publicConfig.aes_key,
+                cdn: publicConfig.cdn,
+                direct_mode: {
+                    enabled: true,
+                    method: 'POST',
+                    encoding: 'multipart/form-data',
+                    omit_custom_headers: true,
+                    credentials: 'omit',
+                    endpoints: {
+                        category_products: `${originBase}/api/category-products`,
+                        product_details: `${originBase}/api/product-details`,
+                        all_category: `${originBase}/api/all-category`
+                    }
+                }
+            });
+
+            return sendJson(res, 200, { status: 'success', data: bootstrapPayload });
+        }
+
         if (pathname === '/api/home' && req.method === 'GET') {
             const homeData = await getHomePageData(storeUrl);
             return sendJson(res, 200, { status: 'success', data: homeData });
@@ -853,21 +914,24 @@ const server = http.createServer(async (req, res) => {
 server.keepAliveTimeout = 65000;
 server.headersTimeout = 66000;
 
-(async () => {
+async function startServer(port = PORT, host = HOST) {
     try {
         await db.ensureDefaultAdmin();
     } catch (e) {
         console.warn('[Database] ensureDefaultAdmin warning:', e.message);
     }
 
-    server.listen(PORT, HOST, () => {
-        console.log(`\n======================================================`);
-        console.log(` CartBridge Multi-Brand Gateway running at http://${HOST}:${PORT}`);
-        console.log(` Admin Dashboard available at http://${HOST}:${PORT}/admin`);
-        console.log(` Live Catalog + OTP Login + Cart + Shopify Order Relay`);
-        console.log(`======================================================\n`);
+    return new Promise((resolve) => {
+        server.listen(port, host, () => {
+            console.log(`\n======================================================`);
+            console.log(` CartBridge Multi-Brand Gateway running at http://${host}:${port}`);
+            console.log(` Admin Dashboard available at http://${host}:${port}/admin`);
+            console.log(` Live Catalog + OTP Login + Cart + Shopify Order Relay`);
+            console.log(`======================================================\n`);
+            resolve(server);
+        });
     });
-})();
+}
 
 // Graceful shutdown on SIGTERM / SIGINT signals
 function gracefulShutdown(signal) {
@@ -882,13 +946,22 @@ function gracefulShutdown(signal) {
     }, 10000).unref();
 }
 
-process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
-process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+if (require.main === module) {
+    startServer();
+    process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+    process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 
-process.on('unhandledRejection', (reason) => {
-    console.error('[UNHANDLED REJECTION]', reason);
-});
+    process.on('unhandledRejection', (reason) => {
+        console.error('[UNHANDLED REJECTION]', reason);
+    });
 
-process.on('uncaughtException', (err) => {
-    console.error('[UNCAUGHT EXCEPTION]', err);
-});
+    process.on('uncaughtException', (err) => {
+        console.error('[UNCAUGHT EXCEPTION]', err);
+    });
+}
+
+module.exports = {
+    server,
+    startServer,
+    assertPublicBootstrapSafe
+};

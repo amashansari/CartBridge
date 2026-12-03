@@ -44,8 +44,9 @@ async function getProductsByCategory(storeUrl, categorySlugOrId, options = {}) {
         const idNum = parseInt(categorySlugOrId, 10);
         matchedCategory = allCategories.find(c => c.id === idNum);
     } else {
-        const cleanSlug = categorySlugOrId.trim().toLowerCase();
-        matchedCategory = allCategories.find(c => c.slug.toLowerCase() === cleanSlug);
+        const normCat = s => String(s || '').replace(/[\u2018\u2019]/g, "'").trim().toLowerCase();
+        const target = normCat(categorySlugOrId);
+        matchedCategory = allCategories.find(c => normCat(c.slug) === target || normCat(c.name) === target);
     }
 
     if (!matchedCategory) {

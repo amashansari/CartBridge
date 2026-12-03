@@ -69,16 +69,17 @@ async function getStoreConfig(storeUrl) {
     }
 
     let clean = storeUrl.trim();
-    if (!clean.startsWith('http')) {
+    if (!clean.startsWith('http://') && !clean.startsWith('https://')) {
         clean = 'https://' + clean;
     }
 
     const parsed = new URL(clean);
     const hostname = parsed.hostname.toLowerCase();
     const origin = parsed.origin;
+    const cacheKey = origin.toLowerCase();
 
     // Check in-memory cache (valid for 6 hours)
-    const cached = storeCache.get(hostname);
+    const cached = storeCache.get(cacheKey);
     if (cached && (Date.now() - cached.lastDiscovered < 6 * 60 * 60 * 1000)) {
         return cached;
     }
@@ -110,7 +111,7 @@ async function getStoreConfig(storeUrl) {
             lastDiscovered: Date.now()
         };
 
-        setStoreCache(hostname, config);
+        setStoreCache(cacheKey, config);
         return config;
 
     } catch (err) {
@@ -121,9 +122,21 @@ async function getStoreConfig(storeUrl) {
             keyString: DEFAULT_KEY_STRING,
             lastDiscovered: Date.now()
         };
-        setStoreCache(hostname, fallbackConfig);
+        setStoreCache(cacheKey, fallbackConfig);
         return fallbackConfig;
     }
+}
+
+/**
+ * Returns strictly non-secret public storefront bootstrap config for Hybrid Option A direct calls.
+ */
+async function discoverStorePublicConfig(storeUrl) {
+    const config = await getStoreConfig(storeUrl);
+    return {
+        store_url: config.origin,
+        aes_key: config.keyString,
+        cdn: CDN
+    };
 }
 
 /**
@@ -245,9 +258,14 @@ async function dynamicApiRequest(storeUrl, endpoint, payload = {}, isMultipart =
 
         headers['Content-Length'] = bodyBuffer.length;
 
-        const req = https.request({
-            hostname: storeConfig.hostname,
-            port: 443,
+        const targetUrl = new URL(storeConfig.origin);
+        const isHttps = targetUrl.protocol === 'https:';
+        const transport = isHttps ? https : http;
+        const port = targetUrl.port ? Number(targetUrl.port) : (isHttps ? 443 : 80);
+
+        const req = transport.request({
+            hostname: targetUrl.hostname,
+            port,
             path: `/api/${endpoint.replace(/^\//, '')}`,
             method: 'POST',
             headers,
@@ -285,6 +303,7 @@ async function dynamicApiRequest(storeUrl, endpoint, payload = {}, isMultipart =
 module.exports = {
     dynamicApiRequest,
     getStoreConfig,
+    discoverStorePublicConfig,
     encrypt,
     decrypt,
     parseSetCookieHeaders,

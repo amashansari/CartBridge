@@ -45,10 +45,12 @@ Merchants do **not** import or store supplier products inside Shopify's Products
 | :--- | :--- | :--- |
 | `/setup` | `GET` | Browser UI to verify scopes, auto-register webhook & generate stateless `store_key` |
 | `/api/setup/store-key` | `POST` | Programmatic `cb_key_v1_...` generator & Shopify scope checker |
+| `/api/storefront/bootstrap` | `GET` | Hybrid Option A bootstrap: returns public `store_url`, `aes_key`, CDN URLs, and direct endpoint config (zero secrets) |
+| `/cb-storefront.js` | `GET` | Hosted WebCrypto `FormData` direct browser client with automatic CartBridge fallback |
 | `/api/home` / `/api/home/banners` | `GET` | Homepage banners & trending catalog |
-| `/api/categories` / `/api/categories/:slug/products` | `GET` | Live categories & category products |
-| `/api/products` / `/api/search` | `GET` | Live paginated products & search |
-| `/api/product` / `/api/product/:slug` | `GET` | Full product details & variants |
+| `/api/categories` / `/api/categories/:slug/products` | `GET` | Live categories & category products (CartBridge fallback) |
+| `/api/products` / `/api/search` | `GET` | Live paginated products & search (CartBridge fallback) |
+| `/api/product` / `/api/product/:slug` | `GET` | Full product details & variants (CartBridge fallback) |
 | `/api/auth/send-otp` / `/api/auth/verify-otp` | `POST` | Shopper 4-digit mobile OTP login (returns stateless `cb_session`) |
 | `/api/auth/me` | `GET` | Current logged-in shopper profile & saved shipping address |
 | `/api/cart` | `GET` | Live cart items & available payment methods |
@@ -59,3 +61,24 @@ Merchants do **not** import or store supplier products inside Shopify's Products
 | `/api/checkout/prepaid/init` | `POST` | Phase 2 Prepaid placeholder (`501`) |
 | `/api/webhooks/shopify/orders-create` | `POST` | Verifies Shopify HMAC-SHA256 & places source COD order |
 | `/health` | `GET` | Health check for Render uptime monitoring |
+
+---
+
+## Hybrid Option A (Direct Browser Browsing + CartBridge Control Plane)
+
+Include `<script src="https://cartbridge-0b0a.onrender.com/cb-storefront.js"></script>` in your Shopify theme:
+
+```html
+<script src="https://cartbridge-0b0a.onrender.com/cb-storefront.js"></script>
+<script>
+  const cb = window.CartBridgeDirect.createClient({
+    apiBase: "https://cartbridge-0b0a.onrender.com",
+    storeKey: "{{ section.settings.store_key }}"
+  });
+
+  // Collection / Search / Product Details / Categories: sent directly from the
+  // shopper's browser IP via WebCrypto AES-GCM + FormData POST (zero custom headers,
+  // no OPTIONS preflight), with automatic CartBridge fallback if a store blocks CORS.
+  // Auth (OTP), Cart, Orders, Checkout & Kill-Switch run via CartBridge (`cb.cbRequest`).
+</script>
+```
