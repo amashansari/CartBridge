@@ -30,18 +30,53 @@ const {
 
 const SHOPIFY_API_VERSION = process.env.SHOPIFY_API_VERSION || '2024-01';
 
-// Bounded in-memory deduplication for Shopify webhook retries (zero disk/DB)
+// Bounded in-memory deduplication & synchronous mutex for Shopify webhook retries (zero disk/DB)
 const processedOrders = new Map();
-const MAX_PROCESSED_CACHE = 1000;
+const inFlightOrders = new Map();
+const MAX_PROCESSED_CACHE = 2000;
 
-function markOrderProcessed(orderId, result) {
-    if (!orderId) return;
-    const key = String(orderId);
-    if (processedOrders.size >= MAX_PROCESSED_CACHE) {
-        const oldestKey = processedOrders.keys().next().value;
-        processedOrders.delete(oldestKey);
+function markOrderProcessed(keys, result) {
+    const keyList = Array.isArray(keys) ? keys : [keys];
+    for (const rawKey of keyList) {
+        if (!rawKey) continue;
+        const key = String(rawKey);
+        if (processedOrders.size >= MAX_PROCESSED_CACHE) {
+            const oldestKey = processedOrders.keys().next().value;
+            processedOrders.delete(oldestKey);
+        }
+        processedOrders.set(key, { at: Date.now(), status: result?.status || 'done', result });
     }
-    processedOrders.set(key, { at: Date.now(), status: result?.status || 'done' });
+}
+
+/**
+ * Queries Shopify Order tags/note to prevent duplicate source placement after server restarts.
+ */
+async function checkShopifyOrderAlreadyPlaced(merchantConfig, shopifyOrderId) {
+    if (!merchantConfig?.shopify_store || !merchantConfig?.shopify_token || !shopifyOrderId) {
+        return false;
+    }
+    try {
+        const res = await Promise.race([
+            shopifyAdminRequest(
+                merchantConfig.shopify_store,
+                merchantConfig.shopify_token,
+                'GET',
+                `orders/${shopifyOrderId}.json?fields=id,tags,note`
+            ),
+            new Promise((resolve) => setTimeout(() => resolve(null), 1200))
+        ]);
+        const ord = res?.data?.order;
+        if (!ord) return false;
+        const tags = String(ord.tags || '');
+        const note = String(ord.note || '');
+        return (
+            tags.includes('Supplier-Placed') ||
+            tags.includes('CartBridge-Prepaid-Pending') ||
+            note.includes('[CartBridge] Placed COD order')
+        );
+    } catch {
+        return false;
+    }
 }
 
 /**
@@ -318,7 +353,7 @@ async function annotateShopifyOrderBestEffort(merchantConfig, shopifyOrderId, no
  * Processes an incoming Shopify `orders/create` webhook:
  * Verifies HMAC -> extracts shopper session & shipping details -> places COD order on source store.
  */
-async function handleShopifyOrderWebhook(rawBodyBuffer, headers = {}, query = {}) {
+async function handleShopifyOrderWebhook(rawBodyBuffer, headers = {}, query = {}, options = {}) {
     let merchantConfig = { store_key: '', shopify_store: '', shopify_token: '', webhook_secret: '' };
     if (query.store_key) {
         merchantConfig = resolveMerchantConfig({ storeKey: query.store_key });
@@ -348,12 +383,31 @@ async function handleShopifyOrderWebhook(rawBodyBuffer, headers = {}, query = {}
     }
 
     const shopifyOrderId = order?.id;
-    if (shopifyOrderId && processedOrders.has(String(shopifyOrderId))) {
-        return {
-            status: 'duplicate_ignored',
-            shopify_order_id: shopifyOrderId,
-            message: 'Webhook already processed in this server instance.'
-        };
+    const checkoutKeyId = order?.checkout_id || order?.checkout_token || '';
+    const shopPrefix = String(merchantConfig.shopify_store || 'default').toLowerCase();
+    const lockKeys = [
+        shopifyOrderId ? `${shopPrefix}:order:${shopifyOrderId}` : '',
+        checkoutKeyId ? `${shopPrefix}:checkout:${checkoutKeyId}` : '',
+        shopifyOrderId ? String(shopifyOrderId) : ''
+    ].filter(Boolean);
+
+    // Atomic synchronous idempotency check (must run before ANY async call)
+    for (const k of lockKeys) {
+        if (processedOrders.has(k)) {
+            return {
+                status: 'duplicate_ignored',
+                shopify_order_id: shopifyOrderId,
+                message: 'Webhook already processed.'
+            };
+        }
+        if (inFlightOrders.has(k)) {
+            return {
+                status: 'duplicate_ignored',
+                shopify_order_id: shopifyOrderId,
+                in_flight: true,
+                message: 'Order relay is already in progress for this Shopify order.'
+            };
+        }
     }
 
     const sealedSession = getNoteAttribute(order, '_cb_session');
@@ -376,135 +430,184 @@ async function handleShopifyOrderWebhook(rawBodyBuffer, headers = {}, query = {}
         };
     }
 
-    const requestedMode = (getNoteAttribute(order, '_cb_payment_mode') || 'cod').toLowerCase();
-    const financialStatus = String(order.financial_status || '').toLowerCase();
-
-    // Prevent double-charging if customer paid online via Shopify Checkout while COD-only mode is active
-    if (financialStatus === 'paid' && requestedMode === 'cod') {
-        const res = {
-            status: 'deferred_prepaid',
-            shopify_order_id: shopifyOrderId,
-            shopify_order_name: order.name,
-            message: 'Shopify order is already paid online; skipping source store COD placement to avoid charging cash twice (Prepaid Phase 2 slot).'
-        };
-        markOrderProcessed(shopifyOrderId, res);
-        await annotateShopifyOrderBestEffort(
-            merchantConfig,
-            shopifyOrderId,
-            `${order.note ? order.note + '\n' : ''}[CartBridge] Paid online on Shopify — COD skipped (awaiting Prepaid Phase 2 / manual fulfillment).`,
-            'CartBridge-Prepaid-Pending'
-        );
-        return res;
-    }
-
-    const expectedItems = (Array.isArray(order.line_items) ? order.line_items : []).map(li => ({
-        product_id: Number(getLineProperty(li, '_cb_product_id')) || null,
-        size_id: Number(getLineProperty(li, '_cb_size_id')) || 0,
-        size_name: getLineProperty(li, 'Size') || '',
-        slug: getLineProperty(li, '_cb_slug') || '',
-        qty: Number(li.quantity) || 1
-    })).filter(i => i.product_id || i.slug);
-
-    const sealedShipping = getNoteAttribute(order, '_cb_shipping');
-    let fallbackShipping = null;
-    if (sealedShipping) {
-        try {
-            fallbackShipping = decodeShippingToken(sealedShipping);
-        } catch {
-            fallbackShipping = null;
+    const runPlacement = async () => {
+        // Restart-safe Shopify Order tag check (prevents double placement across container restarts)
+        if (await checkShopifyOrderAlreadyPlaced(merchantConfig, shopifyOrderId)) {
+            const dupRes = {
+                status: 'duplicate_ignored',
+                shopify_order_id: shopifyOrderId,
+                message: 'Shopify order is already marked Supplier-Placed.'
+            };
+            markOrderProcessed(lockKeys, dupRes);
+            return dupRes;
         }
-    }
 
-    const sAddr = order.shipping_address || order.billing_address || {};
-    const hasRealShopifyAddress = Boolean(sAddr.address1 && (sAddr.city || sAddr.zip));
+        const requestedMode = (getNoteAttribute(order, '_cb_payment_mode') || 'cod').toLowerCase();
+        const financialStatus = String(order.financial_status || '').toLowerCase();
 
-    if (!hasRealShopifyAddress && !fallbackShipping) {
-        try {
-            const savedProfile = await getSavedAddress(decodedSession);
-            if (savedProfile?.address) {
-                fallbackShipping = {
-                    ...savedProfile.address,
-                    mobile_no: savedProfile.mobile_no || decodedSession.user?.mobile_no || ''
-                };
+        // Prevent double-charging if customer paid online via Shopify Checkout while COD-only mode is active
+        if (financialStatus === 'paid' && requestedMode === 'cod') {
+            const res = {
+                status: 'deferred_prepaid',
+                shopify_order_id: shopifyOrderId,
+                shopify_order_name: order.name,
+                message: 'Shopify order is already paid online; skipping source store COD placement to avoid charging cash twice (Prepaid Phase 2 slot).'
+            };
+            markOrderProcessed(lockKeys, res);
+            annotateShopifyOrderBestEffort(
+                merchantConfig,
+                shopifyOrderId,
+                `${order.note ? order.note + '\n' : ''}[CartBridge] Paid online on Shopify — COD skipped (awaiting Prepaid Phase 2 / manual fulfillment).`,
+                'CartBridge-Prepaid-Pending'
+            ).catch(() => {});
+            return res;
+        }
+
+        const expectedItems = (Array.isArray(order.line_items) ? order.line_items : []).map(li => ({
+            product_id: Number(getLineProperty(li, '_cb_product_id')) || null,
+            size_id: Number(getLineProperty(li, '_cb_size_id')) || 0,
+            size_name: getLineProperty(li, 'Size') || '',
+            slug: getLineProperty(li, '_cb_slug') || '',
+            qty: Number(li.quantity) || 1
+        })).filter(i => i.product_id || i.slug);
+
+        const sealedShipping = getNoteAttribute(order, '_cb_shipping');
+        let fallbackShipping = null;
+        if (sealedShipping) {
+            try {
+                fallbackShipping = decodeShippingToken(sealedShipping);
+            } catch {
+                fallbackShipping = null;
             }
-        } catch {
-            fallbackShipping = null;
         }
+
+        const sAddr = order.shipping_address || order.billing_address || {};
+        const hasRealShopifyAddress = Boolean(sAddr.address1 && (sAddr.city || sAddr.zip));
+
+        if (!hasRealShopifyAddress && !fallbackShipping) {
+            try {
+                const savedProfile = await getSavedAddress(decodedSession);
+                if (savedProfile?.address) {
+                    fallbackShipping = {
+                        ...savedProfile.address,
+                        mobile_no: savedProfile.mobile_no || decodedSession.user?.mobile_no || ''
+                    };
+                }
+            } catch {
+                fallbackShipping = null;
+            }
+        }
+
+        const fb = fallbackShipping || {};
+        const shippingAddress = hasRealShopifyAddress
+            ? {
+                first_name: sAddr.first_name || order.customer?.first_name || fb.first_name || '',
+                last_name: sAddr.last_name || order.customer?.last_name || fb.last_name || '',
+                name: sAddr.name || '',
+                email: order.email || order.contact_email || order.customer?.email || fb.email || '',
+                address: sAddr.address1 || fb.address || '',
+                landmark: sAddr.address2 || fb.landmark || '',
+                city: sAddr.city || fb.city || '',
+                state: sAddr.province || sAddr.province_code || fb.state || '',
+                pincode: sAddr.zip || fb.pincode || '',
+                phone: sAddr.phone || order.phone || order.customer?.phone || fb.mobile_no || ''
+            }
+            : {
+                first_name: fb.first_name || sAddr.first_name || order.customer?.first_name || '',
+                last_name: fb.last_name || sAddr.last_name || order.customer?.last_name || '',
+                name: sAddr.name || '',
+                email: fb.email || order.email || order.contact_email || order.customer?.email || '',
+                address: fb.address || '',
+                landmark: fb.landmark || '',
+                city: fb.city || '',
+                state: fb.state || '',
+                pincode: fb.pincode || '',
+                phone: fb.mobile_no || sAddr.phone || order.phone || order.customer?.phone || ''
+            };
+
+        try {
+            const placed = await placeSourceOrder(decodedSession, {
+                shippingAddress,
+                paymentMode: 'cod',
+                expectedItems
+            });
+
+            const result = {
+                status: 'placed',
+                shopify_order_id: shopifyOrderId,
+                shopify_order_name: order.name,
+                source_store: decodedSession.storeUrl,
+                payment_mode: 'cod',
+                source_message: placed.message,
+                source_response: placed.source_response
+            };
+            markOrderProcessed(lockKeys, result);
+
+            // Fire annotation asynchronously so Shopify webhook ack doesn't block
+            annotateShopifyOrderBestEffort(
+                merchantConfig,
+                shopifyOrderId,
+                `${order.note ? order.note + '\n' : ''}[CartBridge] Placed COD order on ${decodedSession.storeUrl} for shopper ${decodedSession.user?.mobile_no || ''}.`,
+                'Supplier-Placed'
+            ).catch(() => {});
+
+            return result;
+        } catch (err) {
+            const failResult = {
+                status: 'source_order_failed',
+                shopify_order_id: shopifyOrderId,
+                shopify_order_name: order.name,
+                source_store: decodedSession.storeUrl,
+                error: err.message
+            };
+            // Cache business/client rejection so Shopify retries don't place duplicates later
+            if (err.statusCode && err.statusCode < 500) {
+                markOrderProcessed(lockKeys, failResult);
+            }
+            annotateShopifyOrderBestEffort(
+                merchantConfig,
+                shopifyOrderId,
+                `${order.note ? order.note + '\n' : ''}[CartBridge] Failed to place order on ${decodedSession.storeUrl}: ${err.message}`,
+                'CartBridge-Failed'
+            ).catch(() => {});
+            return failResult;
+        }
+    };
+
+    const executionPromise = runPlacement().finally(() => {
+        for (const k of lockKeys) {
+            if (inFlightOrders.get(k) === executionPromise) {
+                inFlightOrders.delete(k);
+            }
+        }
+    });
+    // Prevent unhandled rejection if caller timed out fastAckTimeoutMs first
+    executionPromise.catch(() => {});
+
+    for (const k of lockKeys) {
+        inFlightOrders.set(k, executionPromise);
     }
 
-    const fb = fallbackShipping || {};
-    const shippingAddress = hasRealShopifyAddress
-        ? {
-            first_name: sAddr.first_name || order.customer?.first_name || fb.first_name || '',
-            last_name: sAddr.last_name || order.customer?.last_name || fb.last_name || '',
-            name: sAddr.name || '',
-            email: order.email || order.contact_email || order.customer?.email || fb.email || '',
-            address: sAddr.address1 || fb.address || '',
-            landmark: sAddr.address2 || fb.landmark || '',
-            city: sAddr.city || fb.city || '',
-            state: sAddr.province || sAddr.province_code || fb.state || '',
-            pincode: sAddr.zip || fb.pincode || '',
-            phone: sAddr.phone || order.phone || order.customer?.phone || fb.mobile_no || ''
-        }
-        : {
-            first_name: fb.first_name || sAddr.first_name || order.customer?.first_name || '',
-            last_name: fb.last_name || sAddr.last_name || order.customer?.last_name || '',
-            name: sAddr.name || '',
-            email: fb.email || order.email || order.contact_email || order.customer?.email || '',
-            address: fb.address || '',
-            landmark: fb.landmark || '',
-            city: fb.city || '',
-            state: fb.state || '',
-            pincode: fb.pincode || '',
-            phone: fb.mobile_no || sAddr.phone || order.phone || order.customer?.phone || ''
-        };
-
-    try {
-        const placed = await placeSourceOrder(decodedSession, {
-            shippingAddress,
-            paymentMode: 'cod',
-            expectedItems
-        });
-
-        const result = {
-            status: 'placed',
-            shopify_order_id: shopifyOrderId,
-            shopify_order_name: order.name,
-            source_store: decodedSession.storeUrl,
-            payment_mode: 'cod',
-            source_message: placed.message,
-            source_response: placed.source_response
-        };
-        markOrderProcessed(shopifyOrderId, result);
-
-        await annotateShopifyOrderBestEffort(
-            merchantConfig,
-            shopifyOrderId,
-            `${order.note ? order.note + '\n' : ''}[CartBridge] Placed COD order on ${decodedSession.storeUrl} for shopper ${decodedSession.user?.mobile_no || ''}.`,
-            'Supplier-Placed'
-        );
-
+    const fastAckMs = Number(options.fastAckTimeoutMs) || 0;
+    if (fastAckMs > 0) {
+        let timer;
+        const result = await Promise.race([
+            executionPromise.finally(() => clearTimeout(timer)),
+            new Promise((resolve) => {
+                timer = setTimeout(() => {
+                    resolve({
+                        status: 'accepted_processing',
+                        shopify_order_id: shopifyOrderId,
+                        shopify_order_name: order.name,
+                        message: 'Webhook accepted; source order placement continuing safely in background.'
+                    });
+                }, fastAckMs);
+            })
+        ]);
         return result;
-    } catch (err) {
-        const failResult = {
-            status: 'source_order_failed',
-            shopify_order_id: shopifyOrderId,
-            shopify_order_name: order.name,
-            source_store: decodedSession.storeUrl,
-            error: err.message
-        };
-        // Cache failed Shopify order ID if client/business rejection (400/401) so webhook retries don't spam source
-        if (err.statusCode && err.statusCode < 500) {
-            markOrderProcessed(shopifyOrderId, failResult);
-        }
-        await annotateShopifyOrderBestEffort(
-            merchantConfig,
-            shopifyOrderId,
-            `${order.note ? order.note + '\n' : ''}[CartBridge] Failed to place order on ${decodedSession.storeUrl}: ${err.message}`,
-            'CartBridge-Failed'
-        );
-        return failResult;
     }
+
+    return await executionPromise;
 }
 
 /**
@@ -589,21 +692,43 @@ async function verifyMerchantSetupAndGenerateKey({
         missingScopes
     } = await inspectShopifyAccessScopes(config.shopify_store, config.shopify_token);
 
-    // 4. Auto-register `orders/create` webhook if read_orders scope & public callback URL exist
+    const canonicalShop = shop.myshopify_domain || config.shopify_store;
+    const finalStoreKey = (canonicalShop !== config.shopify_store)
+        ? createStoreKey({
+            source_url: config.source_url,
+            shopify_store: canonicalShop,
+            shopify_token: config.shopify_token,
+            webhook_secret: config.webhook_secret
+        })
+        : cleanStoreKey;
+
+    // 4. Auto-register single canonical `orders/create` webhook and deduplicate stale CartBridge webhooks
     let webhookStatus = 'skipped_missing_read_orders_scope';
     let webhookAddress = '';
     if (hasReadOrders && callback_base_url && webhook_secret) {
-        webhookAddress = `${callback_base_url.replace(/\/$/, '')}/api/webhooks/shopify/orders-create?store_key=${encodeURIComponent(cleanStoreKey)}`;
+        webhookAddress = `${callback_base_url.replace(/\/$/, '')}/api/webhooks/shopify/orders-create?store_key=${encodeURIComponent(finalStoreKey)}`;
         try {
-            const existing = await shopifyAdminRequest(config.shopify_store, config.shopify_token, 'GET', 'webhooks.json');
-            const alreadyRegistered = (existing.data?.webhooks || []).find(
-                w => w.topic === 'orders/create' && String(w.address || '').startsWith(`${callback_base_url.replace(/\/$/, '')}/api/webhooks/shopify/orders-create`)
+            const existing = await shopifyAdminRequest(canonicalShop, config.shopify_token, 'GET', 'webhooks.json');
+            const allWebhooks = existing.data?.webhooks || [];
+            const cbOrderWebhooks = allWebhooks.filter(
+                w => w.topic === 'orders/create' && String(w.address || '').includes('/api/webhooks/shopify/orders-create')
             );
-            if (alreadyRegistered) {
+            const exactMatch = cbOrderWebhooks.find(w => w.address === webhookAddress);
+
+            // Remove duplicate or outdated CartBridge `orders/create` webhooks on this shop so Shopify never double-fires
+            for (const wh of cbOrderWebhooks) {
+                if (exactMatch && wh.id === exactMatch.id) continue;
+                try {
+                    await shopifyAdminRequest(canonicalShop, config.shopify_token, 'DELETE', `webhooks/${wh.id}.json`);
+                } catch {
+                    // Best-effort cleanup
+                }
+            }
+
+            if (exactMatch) {
                 webhookStatus = 'already_registered';
-                webhookAddress = alreadyRegistered.address;
             } else {
-                await shopifyAdminRequest(config.shopify_store, config.shopify_token, 'POST', 'webhooks.json', {
+                await shopifyAdminRequest(canonicalShop, config.shopify_token, 'POST', 'webhooks.json', {
                     webhook: {
                         topic: 'orders/create',
                         address: webhookAddress,
@@ -618,16 +743,6 @@ async function verifyMerchantSetupAndGenerateKey({
     } else if (hasReadOrders && !webhook_secret) {
         webhookStatus = 'needs_webhook_secret';
     }
-
-    const canonicalShop = shop.myshopify_domain || config.shopify_store;
-    const finalStoreKey = (canonicalShop !== config.shopify_store)
-        ? createStoreKey({
-            source_url: config.source_url,
-            shopify_store: canonicalShop,
-            shopify_token: config.shopify_token,
-            webhook_secret: config.webhook_secret
-        })
-        : cleanStoreKey;
 
     return {
         success: true,

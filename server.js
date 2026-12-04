@@ -302,7 +302,8 @@ const server = http.createServer(async (req, res) => {
         // ------------------------------------------------------------
         if (pathname === '/api/webhooks/shopify/orders-create' && req.method === 'POST') {
             const rawBody = await readRawBody(req);
-            const result = await handleShopifyOrderWebhook(rawBody, req.headers, query);
+            // Acknowledge within 3.0s so Shopify never hits its 5s webhook timeout & retries
+            const result = await handleShopifyOrderWebhook(rawBody, req.headers, query, { fastAckTimeoutMs: 3000 });
             return sendJson(res, 200, { status: 'success', data: result });
         }
 
