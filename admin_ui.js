@@ -611,7 +611,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       text-align: left;
     }
     .recent-table { min-width: 640px; }
-    .stores-table { min-width: 920px; }
+    .stores-table { min-width: 990px; }
     thead th {
       height: 38px;
       padding: 0 12px;
@@ -975,6 +975,33 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       padding: 22px;
       box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 8px 10px -6px rgba(0, 0, 0, 0.1);
     }
+    .modal-box-wide {
+      max-width: 580px;
+      max-height: 90vh;
+      overflow-y: auto;
+    }
+    .edit-key-note {
+      background: #f0fdf4;
+      border: 1px solid #bbf7d0;
+      color: #166534;
+      border-radius: 6px;
+      padding: 9px 12px;
+      font-size: 12px;
+      margin-bottom: 16px;
+      line-height: 1.45;
+    }
+    .edit-error-box {
+      display: none;
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+      color: #b91c1c;
+      border-radius: 6px;
+      padding: 9px 12px;
+      font-size: 12px;
+      margin-bottom: 14px;
+      line-height: 1.45;
+    }
+    .edit-error-box.active { display: block; }
     .modal-title { font-size: 15px; font-weight: 600; color: #0f172a; margin-bottom: 8px; }
     .modal-desc { font-size: 13px; color: #475467; line-height: 1.5; margin-bottom: 22px; }
     .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
@@ -1279,7 +1306,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
                     <th style="width: 175px;">Store Key</th>
                     <th style="width: 130px;">Access</th>
                     <th style="width: 92px;">Created</th>
-                    <th style="width: 78px; text-align: right;">Actions</th>
+                    <th style="width: 132px; text-align: right;">Actions</th>
                   </tr>
                 </thead>
                 <tbody id="storesTableBody">
@@ -1420,6 +1447,68 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
         <button class="btn-secondary" onclick="closeConfirmModal()">Cancel</button>
         <button class="btn-danger" id="confirmActionBtn">Disable Store</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Edit Store Modal (Preserves Store Key) -->
+  <div class="modal-overlay" id="editStoreModal">
+    <div class="modal-box modal-box-wide">
+      <div class="modal-title">Edit Store Settings</div>
+      <div class="edit-key-note">
+        <strong>Store Key stays unchanged:</strong> Updating catalog URL, merchant contact, or Shopify tokens will apply immediately without changing the <code>store_key</code> inside your Shopify theme.
+      </div>
+      <div id="editErrorBox" class="edit-error-box"></div>
+      <form id="editStoreForm">
+        <input type="hidden" id="edit_store_id" />
+        <div class="grid-2col">
+          <div class="form-field">
+            <label for="edit_store_name">Store Name</label>
+            <input id="edit_store_name" type="text" required />
+          </div>
+          <div class="form-field">
+            <label for="edit_shopify_domain">Shopify Store Domain (Locked)</label>
+            <input id="edit_shopify_domain" type="text" disabled style="background: #f1f5f9; color: #64748b; cursor: not-allowed;" />
+          </div>
+        </div>
+        <div class="grid-2col">
+          <div class="form-field">
+            <label for="edit_user_name">Merchant Name</label>
+            <input id="edit_user_name" type="text" />
+          </div>
+          <div class="form-field">
+            <label for="edit_user_email">Merchant Email</label>
+            <input id="edit_user_email" type="email" />
+          </div>
+        </div>
+        <div class="grid-2col">
+          <div class="form-field">
+            <label for="edit_user_phone">Merchant Phone</label>
+            <input id="edit_user_phone" type="text" placeholder="Optional" />
+          </div>
+          <div class="form-field">
+            <label for="edit_callback_base">Public CartBridge Server URL</label>
+            <input id="edit_callback_base" type="url" value="${safeCallback}" placeholder="https://cart-bridge.onvoroa.com" />
+          </div>
+        </div>
+        <div class="form-field">
+          <label for="edit_source_url">Source Catalog URL</label>
+          <input id="edit_source_url" type="text" placeholder="https://supplier-store.com" required />
+        </div>
+        <div class="grid-2col">
+          <div class="form-field">
+            <label for="edit_shopify_token">New Shopify Admin Token (Optional)</label>
+            <input id="edit_shopify_token" type="password" placeholder="Leave blank to keep existing shpat_" />
+          </div>
+          <div class="form-field">
+            <label for="edit_webhook_secret">New Webhook Secret (Optional)</label>
+            <input id="edit_webhook_secret" type="password" placeholder="Leave blank to keep existing shpss_" />
+          </div>
+        </div>
+        <div class="modal-actions" style="margin-top: 8px;">
+          <button type="button" class="btn-secondary" onclick="closeEditStoreModal()">Cancel</button>
+          <button type="submit" id="editSaveBtn" class="btn-primary">Save Changes</button>
+        </div>
+      </form>
     </div>
   </div>
 
@@ -1719,7 +1808,10 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
           '</td>' +
           '<td style="color: #64748b; font-size: 12px;">' + escapeHtml(dateStr) + '</td>' +
           '<td style="text-align: right;">' +
-            '<button class="btn-danger-subtle" data-id="' + escapeHtml(s.id) + '" data-name="' + escapeHtml(s.store_name) + '" data-domain="' + escapeHtml(s.shopify_domain) + '" onclick="confirmDeleteStore(this.dataset.id, this.dataset.name, this.dataset.domain)">Delete</button>' +
+            '<div style="display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px;">' +
+              '<button class="btn-icon-subtle" data-id="' + escapeHtml(s.id) + '" onclick="openEditStoreModal(this.dataset.id)">Edit</button>' +
+              '<button class="btn-danger-subtle" data-id="' + escapeHtml(s.id) + '" data-name="' + escapeHtml(s.store_name) + '" data-domain="' + escapeHtml(s.shopify_domain) + '" onclick="confirmDeleteStore(this.dataset.id, this.dataset.name, this.dataset.domain)">Delete</button>' +
+            '</div>' +
           '</td>' +
         '</tr>';
       }).join('');
@@ -1772,6 +1864,78 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
         executeStatusChange(storeId, 'enabled', checkbox);
       }
     }
+
+    function openEditStoreModal(storeId) {
+      const store = storesData.find(s => String(s.id) === String(storeId)) || allStoresCache.find(s => String(s.id) === String(storeId));
+      if (!store) {
+        alert('Store record not loaded yet. Please refresh.');
+        return;
+      }
+      document.getElementById('edit_store_id').value = store.id;
+      document.getElementById('edit_store_name').value = store.store_name || '';
+      document.getElementById('edit_shopify_domain').value = store.shopify_domain || '';
+      document.getElementById('edit_user_name').value = (store.user_name && store.user_name !== 'N/A') ? store.user_name : '';
+      document.getElementById('edit_user_email').value = (store.user_email && store.user_email !== 'N/A') ? store.user_email : '';
+      document.getElementById('edit_user_phone').value = (store.user_phone && store.user_phone !== 'N/A') ? store.user_phone : '';
+      document.getElementById('edit_source_url').value = store.source_url || '';
+      document.getElementById('edit_shopify_token').value = '';
+      document.getElementById('edit_webhook_secret').value = '';
+      const errBox = document.getElementById('editErrorBox');
+      errBox.textContent = '';
+      errBox.className = 'edit-error-box';
+      document.getElementById('editStoreModal').classList.add('active');
+    }
+
+    function closeEditStoreModal() {
+      document.getElementById('editStoreModal').classList.remove('active');
+    }
+
+    document.getElementById('editStoreForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const storeId = document.getElementById('edit_store_id').value;
+      const saveBtn = document.getElementById('editSaveBtn');
+      const errBox = document.getElementById('editErrorBox');
+      errBox.textContent = '';
+      errBox.className = 'edit-error-box';
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Verifying & saving...';
+
+      try {
+        const tokenVal = document.getElementById('edit_shopify_token').value.trim();
+        if (tokenVal && !tokenVal.startsWith('shpat_')) {
+          throw new Error("Invalid token format: Shopify Admin API Access Tokens must start with 'shpat_'.");
+        }
+        const secretVal = document.getElementById('edit_webhook_secret').value.trim();
+        const res = await fetch('/api/admin/stores/' + encodeURIComponent(storeId), {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            store_name: document.getElementById('edit_store_name').value.trim(),
+            user_name: document.getElementById('edit_user_name').value.trim(),
+            user_email: document.getElementById('edit_user_email').value.trim(),
+            user_phone: document.getElementById('edit_user_phone').value.trim(),
+            source_url: document.getElementById('edit_source_url').value.trim(),
+            callback_base_url: document.getElementById('edit_callback_base').value.trim(),
+            ...(tokenVal ? { shopify_token: tokenVal } : {}),
+            ...(secretVal ? { webhook_secret: secretVal } : {})
+          })
+        });
+        const json = await res.json();
+        if (!res.ok || json.status !== 'success') {
+          throw new Error(json.message || 'Failed to update store');
+        }
+        closeEditStoreModal();
+        showToast('Store updated (store key preserved)');
+        loadStats();
+        await loadStores();
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.className = 'edit-error-box active';
+      } finally {
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Save Changes';
+      }
+    });
 
     // Delete Store & Permanently Revoke Key
     function confirmDeleteStore(storeId, storeName, shopifyDomain) {

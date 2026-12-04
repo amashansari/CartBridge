@@ -6,19 +6,90 @@
 
 const https = require('https');
 const http = require('http');
+const dns = require('dns');
+const net = require('net');
 const { URL } = require('url');
 
-// Global cache for store configs: Map<hostname, { hostname, origin, keyString, lastDiscovered }>
+if (typeof dns.setDefaultResultOrder === 'function') {
+    dns.setDefaultResultOrder('ipv4first');
+}
+
+const fallbackDnsResolver = new dns.Resolver();
+fallbackDnsResolver.setServers(['1.1.1.1', '8.8.8.8']);
+
+const dnsCache = new Map();
+const DNS_CACHE_TTL_MS = 5 * 60 * 1000;
+
+function formatLookupResult(address, family, options, callback) {
+    if (options && options.all) {
+        return callback(null, [{ address, family }]);
+    }
+    return callback(null, address, family);
+}
+
+/**
+ * IPv4-first DNS lookup with public DNS fallback to avoid Node Happy Eyeballs
+ * `onlookupall EAI_AGAIN` / broken IPv6 failures on Cloud VMs and containers.
+ */
+function resilientLookup(hostname, options, callback) {
+    if (typeof options === 'function') {
+        callback = options;
+        options = {};
+    }
+
+    const cleanHost = String(hostname || '').replace(/^\[|\]$/g, '');
+    const ipVer = net.isIP(cleanHost);
+    if (ipVer) {
+        return formatLookupResult(cleanHost, ipVer, options, callback);
+    }
+
+    const cached = dnsCache.get(cleanHost);
+    if (cached && (Date.now() - cached.at < DNS_CACHE_TTL_MS)) {
+        return formatLookupResult(cached.address, 4, options, callback);
+    }
+
+    dns.lookup(cleanHost, { family: 4 }, (err, address) => {
+        if (!err && address) {
+            if (dnsCache.size > 500) dnsCache.clear();
+            dnsCache.set(cleanHost, { address, at: Date.now() });
+            return formatLookupResult(address, 4, options, callback);
+        }
+
+        // Fall back to direct IPv4 A-record query if OS getaddrinfo hit EAI_AGAIN
+        fallbackDnsResolver.resolve4(cleanHost, (rErr, addresses) => {
+            if (!rErr && Array.isArray(addresses) && addresses.length > 0) {
+                const firstIp = addresses[0];
+                if (dnsCache.size > 500) dnsCache.clear();
+                dnsCache.set(cleanHost, { address: firstIp, at: Date.now() });
+                return formatLookupResult(firstIp, 4, options, callback);
+            }
+            return dns.lookup(cleanHost, options || {}, callback);
+        });
+    });
+}
+
+// Global cache for store configs: Map<origin, { hostname, origin, keyString, lastDiscovered }>
 // Bounded with FIFO eviction to prevent memory exhaustion (DoS)
 const MAX_STORE_CACHE_SIZE = 500;
+const FALLBACK_CACHE_TTL_MS = 15 * 1000;
 const storeCache = new Map();
+const fallbackStoreCache = new Map();
+const inFlightConfigDiscovery = new Map();
 
-function setStoreCache(hostname, config) {
+function setStoreCache(cacheKey, config) {
     if (storeCache.size >= MAX_STORE_CACHE_SIZE) {
         const oldestKey = storeCache.keys().next().value;
         storeCache.delete(oldestKey);
     }
-    storeCache.set(hostname, config);
+    storeCache.set(cacheKey, config);
+}
+
+function setFallbackStoreCache(cacheKey, config) {
+    if (fallbackStoreCache.size >= 200) {
+        const oldestKey = fallbackStoreCache.keys().next().value;
+        fallbackStoreCache.delete(oldestKey);
+    }
+    fallbackStoreCache.set(cacheKey, config);
 }
 
 // Default fallback key (used widely across Cartpe/Selloship v4)
@@ -37,16 +108,22 @@ const CDN = {
 /**
  * Fetches raw text from a URL (handles HTTP/HTTPS and 30x redirects).
  */
-function fetchText(targetUrl) {
+function fetchText(targetUrl, redirectDepth = 0) {
     return new Promise((resolve, reject) => {
+        if (redirectDepth > 5) {
+            return reject(new Error(`Too many redirects fetching ${targetUrl}`));
+        }
         const client = targetUrl.startsWith('https') ? https : http;
         const req = client.get(targetUrl, {
             headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+            lookup: resilientLookup,
+            autoSelectFamily: false,
             timeout: 8000
         }, (res) => {
             if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
                 const nextUrl = new URL(res.headers.location, targetUrl).toString();
-                return resolve(fetchText(nextUrl));
+                res.resume();
+                return resolve(fetchText(nextUrl, redirectDepth + 1));
             }
             let data = '';
             res.on('data', chunk => data += chunk);
@@ -84,47 +161,65 @@ async function getStoreConfig(storeUrl) {
         return cached;
     }
 
-    try {
-        console.log(`[Auto-Discovery] Inspecting store bundle for: ${origin}`);
-        const html = await fetchText(origin);
-
-        // Find main script bundle: e.g. src="/assets/index-Zhr2Hoo0.js"
-        const scriptMatch = html.match(/src="(\/assets\/index-[a-zA-Z0-9_\-]+\.js)"/);
-        let keyString = DEFAULT_KEY_STRING;
-
-        if (scriptMatch) {
-            const scriptUrl = `${origin}${scriptMatch[1]}`;
-            const js = await fetchText(scriptUrl);
-
-            // Locate the 60-80 hex character encryption key
-            const keyMatch = js.match(/"([a-f0-9]{60,80})"/);
-            if (keyMatch) {
-                keyString = keyMatch[1];
-                console.log(`[Auto-Discovery] Successfully extracted key for ${hostname}`);
-            }
-        }
-
-        const config = {
-            hostname,
-            origin,
-            keyString,
-            lastDiscovered: Date.now()
-        };
-
-        setStoreCache(cacheKey, config);
-        return config;
-
-    } catch (err) {
-        console.warn(`[Auto-Discovery] Failed to inspect ${origin}, falling back to default key:`, err.message);
-        const fallbackConfig = {
-            hostname,
-            origin,
-            keyString: DEFAULT_KEY_STRING,
-            lastDiscovered: Date.now()
-        };
-        setStoreCache(cacheKey, fallbackConfig);
-        return fallbackConfig;
+    const fallbackCached = fallbackStoreCache.get(cacheKey);
+    if (fallbackCached && (Date.now() - fallbackCached.lastDiscovered < FALLBACK_CACHE_TTL_MS)) {
+        return fallbackCached;
     }
+
+    if (inFlightConfigDiscovery.has(cacheKey)) {
+        return inFlightConfigDiscovery.get(cacheKey);
+    }
+
+    const discoveryPromise = (async () => {
+        try {
+            console.log(`[Auto-Discovery] Inspecting store bundle for: ${origin}`);
+            const html = await fetchText(origin);
+
+            // Find main script bundle: e.g. src="/assets/index-Zhr2Hoo0.js"
+            const scriptMatch = html.match(/src="(\/assets\/index-[a-zA-Z0-9_\-]+\.js)"/);
+            let keyString = DEFAULT_KEY_STRING;
+
+            if (scriptMatch) {
+                const scriptUrl = `${origin}${scriptMatch[1]}`;
+                const js = await fetchText(scriptUrl);
+
+                // Locate the 60-80 hex character encryption key
+                const keyMatch = js.match(/"([a-f0-9]{60,80})"/);
+                if (keyMatch) {
+                    keyString = keyMatch[1];
+                    console.log(`[Auto-Discovery] Successfully extracted key for ${hostname}`);
+                }
+            }
+
+            const config = {
+                hostname,
+                origin,
+                keyString,
+                lastDiscovered: Date.now()
+            };
+
+            setStoreCache(cacheKey, config);
+            fallbackStoreCache.delete(cacheKey);
+            return config;
+
+        } catch (err) {
+            console.warn(`[Auto-Discovery] Failed to inspect ${origin}, falling back to default key:`, err.message);
+            const fallbackConfig = {
+                hostname,
+                origin,
+                keyString: DEFAULT_KEY_STRING,
+                lastDiscovered: Date.now()
+            };
+            // Brief fallback window only so a transient DNS/network issue never poisons the 6-hour key cache
+            setFallbackStoreCache(cacheKey, fallbackConfig);
+            return fallbackConfig;
+        }
+    })().finally(() => {
+        inFlightConfigDiscovery.delete(cacheKey);
+    });
+
+    inFlightConfigDiscovery.set(cacheKey, discoveryPromise);
+    return discoveryPromise;
 }
 
 /**
@@ -269,6 +364,8 @@ async function dynamicApiRequest(storeUrl, endpoint, payload = {}, isMultipart =
             path: `/api/${endpoint.replace(/^\//, '')}`,
             method: 'POST',
             headers,
+            lookup: resilientLookup,
+            autoSelectFamily: false,
             timeout: 15000
         }, (res) => {
             let resBody = '';
@@ -292,9 +389,17 @@ async function dynamicApiRequest(storeUrl, endpoint, payload = {}, isMultipart =
         });
 
         req.on('timeout', () => {
-            req.destroy(new Error(`Dynamic API request timeout after 15s to ${storeConfig.hostname}/api/${endpoint}`));
+            const timeoutErr = new Error(`Dynamic API request timeout after 15s to ${storeConfig.hostname}/api/${endpoint}`);
+            timeoutErr.statusCode = 504;
+            req.destroy(timeoutErr);
         });
-        req.on('error', reject);
+        req.on('error', (err) => {
+            if (!err.statusCode) {
+                err.statusCode = 502;
+                err.message = `Upstream source store (${storeConfig.hostname}) is unreachable: ${err.code || err.message}`;
+            }
+            reject(err);
+        });
         req.write(bodyBuffer);
         req.end();
     });
@@ -308,5 +413,6 @@ module.exports = {
     decrypt,
     parseSetCookieHeaders,
     buildCookieHeader,
+    resilientLookup,
     CDN
 };

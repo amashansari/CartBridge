@@ -47,6 +47,7 @@ const {
     HttpError,
     decodeStoreKey,
     resolveMerchantConfig,
+    applyMerchantAccessOverrides,
     extractRawSessionToken,
     normalizeUrl
 } = require('./store_key');
@@ -69,6 +70,7 @@ const {
     handleShopifyOrderWebhook,
     inspectShopifyAccessScopes,
     verifyMerchantSetupAndGenerateKey,
+    verifyAndPrepareStoreEdit,
     removeShopifyWebhooksBestEffort
 } = require('./shopify_bridge');
 const { renderSetupPage } = require('./setup_ui');
@@ -188,13 +190,14 @@ function parseRequestBody(req, rawBuf) {
  * Resolves merchant config from query, store_key, body, or headers and enforces active & non-revoked access.
  */
 async function resolveActiveMerchant(req, query, body = {}) {
-    const merchant = resolveMerchantConfig({ query, headers: req.headers, body });
+    let merchant = resolveMerchantConfig({ query, headers: req.headers, body });
     const targetDomain = merchant.shopify_store || query.shop || req.headers['x-shopify-domain'] || req.headers['x-shopify-shop-domain'] || '';
     if (targetDomain || merchant.store_key) {
         const access = await db.verifyStoreAccess(targetDomain, merchant.store_key);
         if (!access.allowed) {
             throw new HttpError(403, access.message || 'This store has been suspended or disabled by the administrator.', { code: access.code || 'STORE_DISABLED' });
         }
+        merchant = applyMerchantAccessOverrides(merchant, access);
     }
     return merchant;
 }
@@ -307,8 +310,9 @@ const server = http.createServer(async (req, res) => {
             return sendJson(res, 200, { status: 'success', data: result });
         }
 
-        const rawBody = req.method === 'POST' ? await readRawBody(req) : Buffer.alloc(0);
-        const body = req.method === 'POST' ? parseRequestBody(req, rawBody) : {};
+        const hasBodyMethod = req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH';
+        const rawBody = hasBodyMethod ? await readRawBody(req) : Buffer.alloc(0);
+        const body = hasBodyMethod ? parseRequestBody(req, rawBody) : {};
 
         // Resolve storeUrl only for storefront catalog/product routes
         let storeUrl = '';
@@ -425,6 +429,48 @@ const server = http.createServer(async (req, res) => {
             return sendJson(res, 200, { status: 'success', data: result });
         }
 
+        // Admin API: Edit Store Details In-Place (keeps existing store_key unchanged)
+        const storeEditMatch = pathname.match(/^\/api\/admin\/stores\/([a-zA-Z0-9_\-]+)(?:\/edit)?$/);
+        if (storeEditMatch && (req.method === 'PUT' || req.method === 'PATCH' || (req.method === 'POST' && pathname.endsWith('/edit')))) {
+            const admin = requireAdmin(req, res);
+            if (!admin) return;
+            checkRateLimit(`admin_edit_${admin.id}`, 30, 60000);
+            const storeId = storeEditMatch[1];
+            const existing = await db.getStoreById(storeId);
+            if (!existing) {
+                throw new HttpError(404, 'Store not found');
+            }
+
+            const proto = req.headers['x-forwarded-proto'] || 'https';
+            const host = req.headers.host || '';
+            const defaultBase = host ? `${proto}://${host}` : '';
+
+            const prepared = await verifyAndPrepareStoreEdit({
+                existingStore: existing,
+                store_name: body.store_name,
+                source_url: body.source_url,
+                shopify_token: body.shopify_token,
+                webhook_secret: body.webhook_secret,
+                callback_base_url: body.callback_base_url !== undefined ? body.callback_base_url : defaultBase
+            });
+
+            const updated = await db.updateStoreInfo(storeId, {
+                store_name: prepared.store_name,
+                source_url: prepared.source_url,
+                user_name: body.user_name,
+                user_email: body.user_email,
+                user_phone: body.user_phone,
+                details: {
+                    ...prepared.detailsPatch,
+                    ...(body.user_name ? { merchant_name: String(body.user_name).trim() } : {}),
+                    ...(body.user_email ? { merchant_email: String(body.user_email).trim() } : {}),
+                    ...(body.user_phone !== undefined ? { merchant_phone: String(body.user_phone).trim() } : {})
+                }
+            });
+
+            return sendJson(res, 200, { status: 'success', data: updated });
+        }
+
         // Admin API: Delete Store & Permanently Revoke Store Key
         const storeDeleteMatch = pathname.match(/^\/api\/admin\/stores\/([a-zA-Z0-9_\-]+)$/);
         if (storeDeleteMatch && req.method === 'DELETE') {
@@ -435,7 +481,7 @@ const server = http.createServer(async (req, res) => {
             if (!existing) {
                 throw new HttpError(404, 'Store not found');
             }
-            await removeShopifyWebhooksBestEffort(existing.store_key);
+            await removeShopifyWebhooksBestEffort(existing.store_key, existing.details?.active_config_key || '');
             const result = await db.deleteStore(storeId);
             return sendJson(res, 200, { status: 'success', data: result });
         }
@@ -454,7 +500,8 @@ const server = http.createServer(async (req, res) => {
 
             const checkedAt = new Date().toISOString();
             try {
-                const config = decodeStoreKey(store.store_key);
+                const effectiveKey = store.details?.active_config_key || store.store_key;
+                const config = decodeStoreKey(effectiveKey);
                 const scopeInfo = await inspectShopifyAccessScopes(config.shopify_store, config.shopify_token);
                 await db.updateStoreDetails(storeId, {
                     missing_scopes: scopeInfo.missingScopes,

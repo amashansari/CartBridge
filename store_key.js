@@ -423,6 +423,35 @@ function extractRawSessionToken(req, body = {}, query = {}) {
     return '';
 }
 
+/**
+ * Merges DB-managed encrypted overrides (`details.active_config_key`) onto the
+ * caller's decoded merchant config so Admin edits take effect without changing `store_key`.
+ */
+function applyMerchantAccessOverrides(merchant, access = {}) {
+    if (!merchant || !access) return merchant;
+    if (access.active_config_key) {
+        try {
+            const override = decodeStoreKey(access.active_config_key);
+            return {
+                ...merchant,
+                source_url: override.source_url || merchant.source_url,
+                shopify_store: override.shopify_store || merchant.shopify_store,
+                shopify_token: override.shopify_token || merchant.shopify_token,
+                webhook_secret: override.webhook_secret !== undefined ? override.webhook_secret : merchant.webhook_secret
+            };
+        } catch {
+            // Fall through to db_source_url if sealed override cannot decode
+        }
+    }
+    if (access.db_source_url) {
+        return {
+            ...merchant,
+            source_url: normalizeUrl(access.db_source_url)
+        };
+    }
+    return merchant;
+}
+
 module.exports = {
     HttpError,
     KEY_PREFIX,
@@ -435,6 +464,7 @@ module.exports = {
     createStoreKey,
     decodeStoreKey,
     resolveMerchantConfig,
+    applyMerchantAccessOverrides,
     compactUser,
     createSessionToken,
     decodeSessionToken,

@@ -14,6 +14,8 @@ const {
     createStoreKey,
     decodeStoreKey,
     resolveMerchantConfig,
+    applyMerchantAccessOverrides,
+    normalizeUrl,
     decodeSessionToken,
     createSessionToken,
     createShippingToken,
@@ -365,6 +367,7 @@ async function handleShopifyOrderWebhook(rawBodyBuffer, headers = {}, query = {}
     if (!access.allowed) {
         throw new HttpError(403, access.message || 'This store has been suspended or deleted.', { code: access.code || 'STORE_DISABLED' });
     }
+    merchantConfig = applyMerchantAccessOverrides(merchantConfig, access);
 
     const candidateSecrets = [
         merchantConfig.webhook_secret,
@@ -650,6 +653,146 @@ async function inspectShopifyAccessScopes(shopifyStore, shopifyToken) {
 }
 
 /**
+ * Registers one canonical `orders/create` webhook on Shopify and deletes stale/duplicate
+ * CartBridge `/api/webhooks/shopify/orders-create` webhooks on that store.
+ */
+async function syncShopifyOrderWebhook({
+    shopify_store,
+    shopify_token,
+    webhook_secret = '',
+    callback_base_url = '',
+    webhook_store_key = '',
+    has_read_orders = false
+}) {
+    let webhookStatus = 'skipped_missing_read_orders_scope';
+    let webhookAddress = '';
+    if (!has_read_orders) {
+        return { webhookStatus, webhookAddress };
+    }
+    if (!webhook_secret) {
+        return { webhookStatus: 'needs_webhook_secret', webhookAddress };
+    }
+    if (!callback_base_url || !webhook_store_key) {
+        return { webhookStatus: 'skipped_missing_callback_url', webhookAddress };
+    }
+
+    webhookAddress = `${callback_base_url.replace(/\/$/, '')}/api/webhooks/shopify/orders-create?store_key=${encodeURIComponent(webhook_store_key)}`;
+    try {
+        const existing = await shopifyAdminRequest(shopify_store, shopify_token, 'GET', 'webhooks.json');
+        const allWebhooks = existing.data?.webhooks || [];
+        const cbOrderWebhooks = allWebhooks.filter(
+            w => w.topic === 'orders/create' && String(w.address || '').includes('/api/webhooks/shopify/orders-create')
+        );
+        const exactMatch = cbOrderWebhooks.find(w => w.address === webhookAddress);
+
+        for (const wh of cbOrderWebhooks) {
+            if (exactMatch && wh.id === exactMatch.id) continue;
+            try {
+                await shopifyAdminRequest(shopify_store, shopify_token, 'DELETE', `webhooks/${wh.id}.json`);
+            } catch {
+                // Best-effort cleanup
+            }
+        }
+
+        if (exactMatch) {
+            webhookStatus = 'already_registered';
+        } else {
+            await shopifyAdminRequest(shopify_store, shopify_token, 'POST', 'webhooks.json', {
+                webhook: {
+                    topic: 'orders/create',
+                    address: webhookAddress,
+                    format: 'json'
+                }
+            });
+            webhookStatus = 'registered';
+        }
+    } catch (err) {
+        webhookStatus = `failed: ${err.message}`;
+    }
+
+    return { webhookStatus, webhookAddress };
+}
+
+/**
+ * Verifies updated store settings (source_url, optional shpat_/shpss_, callback URL),
+ * seals encrypted runtime overrides, and keeps the store's `store_key` unchanged.
+ */
+async function verifyAndPrepareStoreEdit({
+    existingStore,
+    store_name,
+    source_url,
+    shopify_token = '',
+    webhook_secret,
+    callback_base_url = ''
+}) {
+    const baseKey = existingStore?.details?.active_config_key || existingStore?.store_key;
+    const baseConfig = decodeStoreKey(baseKey);
+    const nextSourceUrl = (source_url !== undefined && String(source_url).trim())
+        ? normalizeUrl(source_url)
+        : normalizeUrl(existingStore.source_url || baseConfig.source_url);
+    const nextToken = (shopify_token !== undefined && String(shopify_token).trim())
+        ? String(shopify_token).trim()
+        : baseConfig.shopify_token;
+    const nextSecret = (webhook_secret !== undefined && String(webhook_secret).trim() !== '')
+        ? String(webhook_secret).trim()
+        : (baseConfig.webhook_secret || '');
+    const shopifyDomain = existingStore.shopify_domain || baseConfig.shopify_store;
+
+    if (!nextToken || !nextToken.startsWith('shpat_')) {
+        throw new HttpError(400, "Invalid Shopify token format. Shopify Admin API access tokens must start with 'shpat_'.");
+    }
+
+    const cats = await getCategories(nextSourceUrl);
+    if (!Array.isArray(cats) || cats.length === 0) {
+        throw new HttpError(400, `Could not load catalog categories from ${nextSourceUrl}. Verify this is a supported storefront.`);
+    }
+
+    const {
+        shop,
+        scopes,
+        hasReadOrders,
+        readyForCheckout,
+        missingScopes
+    } = await inspectShopifyAccessScopes(shopifyDomain, nextToken);
+
+    const canonicalShop = shop.myshopify_domain || shopifyDomain;
+    const { webhookStatus, webhookAddress } = await syncShopifyOrderWebhook({
+        shopify_store: canonicalShop,
+        shopify_token: nextToken,
+        webhook_secret: nextSecret,
+        callback_base_url,
+        webhook_store_key: existingStore.store_key,
+        has_read_orders: hasReadOrders
+    });
+
+    const activeConfigKey = createStoreKey({
+        source_url: nextSourceUrl,
+        shopify_store: canonicalShop,
+        shopify_token: nextToken,
+        webhook_secret: nextSecret
+    });
+
+    return {
+        store_name: (store_name !== undefined && String(store_name).trim()) ? String(store_name).trim() : existingStore.store_name,
+        source_url: nextSourceUrl,
+        shopify_domain: canonicalShop,
+        shopify_shop_name: shop.name || canonicalShop,
+        detailsPatch: {
+            currency: shop.currency || existingStore.details?.currency || '',
+            categories_found: cats.length,
+            webhook_status: webhookStatus,
+            webhook_address: webhookAddress || existingStore.details?.webhook_address || '',
+            granted_scopes: scopes,
+            ready_for_checkout: readyForCheckout,
+            missing_scopes: missingScopes,
+            token_error: null,
+            scopes_checked_at: new Date().toISOString(),
+            active_config_key: activeConfigKey
+        }
+    };
+}
+
+/**
  * Verifies merchant credentials, checks Shopify scopes, optionally auto-registers the
  * `orders/create` webhook, and mints a stateless `cb_key_v1_...` token.
  */
@@ -703,46 +846,14 @@ async function verifyMerchantSetupAndGenerateKey({
         : cleanStoreKey;
 
     // 4. Auto-register single canonical `orders/create` webhook and deduplicate stale CartBridge webhooks
-    let webhookStatus = 'skipped_missing_read_orders_scope';
-    let webhookAddress = '';
-    if (hasReadOrders && callback_base_url && webhook_secret) {
-        webhookAddress = `${callback_base_url.replace(/\/$/, '')}/api/webhooks/shopify/orders-create?store_key=${encodeURIComponent(finalStoreKey)}`;
-        try {
-            const existing = await shopifyAdminRequest(canonicalShop, config.shopify_token, 'GET', 'webhooks.json');
-            const allWebhooks = existing.data?.webhooks || [];
-            const cbOrderWebhooks = allWebhooks.filter(
-                w => w.topic === 'orders/create' && String(w.address || '').includes('/api/webhooks/shopify/orders-create')
-            );
-            const exactMatch = cbOrderWebhooks.find(w => w.address === webhookAddress);
-
-            // Remove duplicate or outdated CartBridge `orders/create` webhooks on this shop so Shopify never double-fires
-            for (const wh of cbOrderWebhooks) {
-                if (exactMatch && wh.id === exactMatch.id) continue;
-                try {
-                    await shopifyAdminRequest(canonicalShop, config.shopify_token, 'DELETE', `webhooks/${wh.id}.json`);
-                } catch {
-                    // Best-effort cleanup
-                }
-            }
-
-            if (exactMatch) {
-                webhookStatus = 'already_registered';
-            } else {
-                await shopifyAdminRequest(canonicalShop, config.shopify_token, 'POST', 'webhooks.json', {
-                    webhook: {
-                        topic: 'orders/create',
-                        address: webhookAddress,
-                        format: 'json'
-                    }
-                });
-                webhookStatus = 'registered';
-            }
-        } catch (err) {
-            webhookStatus = `failed: ${err.message}`;
-        }
-    } else if (hasReadOrders && !webhook_secret) {
-        webhookStatus = 'needs_webhook_secret';
-    }
+    const { webhookStatus, webhookAddress } = await syncShopifyOrderWebhook({
+        shopify_store: canonicalShop,
+        shopify_token: config.shopify_token,
+        webhook_secret,
+        callback_base_url,
+        webhook_store_key: finalStoreKey,
+        has_read_orders: hasReadOrders
+    });
 
     return {
         success: true,
@@ -763,10 +874,10 @@ async function verifyMerchantSetupAndGenerateKey({
 /**
  * Best-effort cleanup of CartBridge `orders/create` webhooks from Shopify when deleting a store.
  */
-async function removeShopifyWebhooksBestEffort(storeKey) {
+async function removeShopifyWebhooksBestEffort(storeKey, overrideAuthKey = '') {
     if (!storeKey) return { removed: 0 };
     try {
-        const config = decodeStoreKey(storeKey);
+        const config = decodeStoreKey(overrideAuthKey || storeKey);
         if (!config.shopify_store || !config.shopify_token) return { removed: 0 };
 
         const existing = await shopifyAdminRequest(config.shopify_store, config.shopify_token, 'GET', 'webhooks.json');
@@ -801,5 +912,6 @@ module.exports = {
     verifyShopifyWebhookHmac,
     handleShopifyOrderWebhook,
     verifyMerchantSetupAndGenerateKey,
+    verifyAndPrepareStoreEdit,
     removeShopifyWebhooksBestEffort
 };

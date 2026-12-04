@@ -327,7 +327,13 @@ async function verifyStoreAccess(shopifyDomain, storeKey = '') {
     const cacheKey = `${clean}::${keyHash}`;
     const cached = storeStatusCache.get(cacheKey);
     if (cached && (Date.now() - cached.checkedAt < STATUS_CACHE_TTL_MS)) {
-        return { allowed: cached.allowed, code: cached.code, message: cached.message };
+        return {
+            allowed: cached.allowed,
+            code: cached.code,
+            message: cached.message,
+            active_config_key: cached.active_config_key || '',
+            db_source_url: cached.db_source_url || ''
+        };
     }
 
     if (keyHash && await isKeyRevoked(storeKey)) {
@@ -340,20 +346,28 @@ async function verifyStoreAccess(shopifyDomain, storeKey = '') {
         return res;
     }
 
-    let result = { allowed: true };
+    let result = { allowed: true, active_config_key: '', db_source_url: '' };
     let shouldCache = true;
     const hasSupabase = await isSupabaseAvailable();
 
     if (hasSupabase) {
         if (clean) {
             try {
-                const { data } = await supabaseRequest(`stores?shopify_domain=eq.${encodeURIComponent(clean)}&select=status&limit=1`);
+                const { data } = await supabaseRequest(`stores?shopify_domain=eq.${encodeURIComponent(clean)}&select=status,source_url,details&limit=1`);
                 if (data && data.length > 0) {
-                    if (data[0].status !== 'enabled') {
+                    const row = data[0];
+                    if (row.status !== 'enabled') {
                         result = {
                             allowed: false,
                             code: 'STORE_DISABLED',
                             message: 'This store has been suspended or disabled by the administrator. Please contact support.'
+                        };
+                    } else {
+                        const rowDetails = (row.details && typeof row.details === 'object') ? row.details : {};
+                        result = {
+                            allowed: true,
+                            active_config_key: rowDetails.active_config_key || '',
+                            db_source_url: row.source_url || ''
                         };
                     }
                 } else if (keyHash) {
@@ -376,6 +390,13 @@ async function verifyStoreAccess(shopifyDomain, storeKey = '') {
                 allowed: false,
                 code: 'STORE_DISABLED',
                 message: 'This store has been suspended or disabled by the administrator. Please contact support.'
+            };
+        } else if (store) {
+            const rowDetails = (store.details && typeof store.details === 'object') ? store.details : {};
+            result = {
+                allowed: true,
+                active_config_key: rowDetails.active_config_key || '',
+                db_source_url: store.source_url || ''
             };
         }
     }
@@ -405,7 +426,8 @@ function invalidateStoreStatusCache(shopifyDomain) {
 }
 
 function formatStoreListRow(s, user = {}) {
-    const details = (s.details && typeof s.details === 'object') ? s.details : {};
+    const rawDetails = (s.details && typeof s.details === 'object') ? s.details : {};
+    const { active_config_key, ...details } = rawDetails;
     return {
         id: s.id,
         store_name: s.store_name,
@@ -414,13 +436,14 @@ function formatStoreListRow(s, user = {}) {
         store_key: s.store_key,
         status: s.status,
         created_at: s.created_at,
+        has_overrides: Boolean(active_config_key),
         details,
         missing_scopes: Array.isArray(details.missing_scopes) ? details.missing_scopes : [],
         webhook_status: details.webhook_status || null,
         token_error: details.token_error || null,
         user_name: user?.name || details.merchant_name || 'N/A',
         user_email: user?.email || details.merchant_email || 'N/A',
-        user_phone: user?.phone || 'N/A'
+        user_phone: user?.phone || details.merchant_phone || ''
     };
 }
 
@@ -564,6 +587,7 @@ async function updateStoreDetails(storeId, detailsPatch = {}) {
                 updated_at: new Date().toISOString()
             }
         });
+        invalidateStoreStatusCache(existing.shopify_domain);
         return (data && data.length > 0) ? data[0] : { ...existing, details: mergedDetails };
     }
 
@@ -574,7 +598,143 @@ async function updateStoreDetails(storeId, detailsPatch = {}) {
         store.updated_at = new Date().toISOString();
         saveLocalDb();
     }
+    invalidateStoreStatusCache(existing.shopify_domain);
     return store || { ...existing, details: mergedDetails };
+}
+
+/**
+ * Updates editable store metadata & encrypted runtime overrides WITHOUT changing `store_key`.
+ */
+async function updateStoreInfo(storeId, { store_name, source_url, user_name, user_email, user_phone, details = {} } = {}) {
+    const existing = await getStoreById(storeId);
+    if (!existing) {
+        const err = new Error('Store not found');
+        err.statusCode = 404;
+        throw err;
+    }
+
+    const nextStoreName = store_name !== undefined && String(store_name).trim()
+        ? String(store_name).trim()
+        : existing.store_name;
+    const nextSourceUrl = source_url !== undefined && String(source_url).trim()
+        ? String(source_url).trim()
+        : existing.source_url;
+
+    const mergedDetails = {
+        ...((existing.details && typeof existing.details === 'object') ? existing.details : {}),
+        ...details
+    };
+
+    const cleanEmail = user_email !== undefined ? String(user_email).trim().toLowerCase() : '';
+    const cleanName = user_name !== undefined ? String(user_name).trim() : '';
+    const cleanPhone = user_phone !== undefined ? (String(user_phone).trim() || null) : undefined;
+    let nextUserId = existing.user_id || null;
+    let linkedUser = null;
+
+    const hasSupabase = await isSupabaseAvailable();
+    if (hasSupabase) {
+        if (cleanEmail) {
+            const { data: existingUser } = await supabaseRequest(`users?email=eq.${encodeURIComponent(cleanEmail)}&limit=1`);
+            if (existingUser && existingUser.length > 0) {
+                nextUserId = existingUser[0].id;
+                const userPatch = {
+                    ...(cleanName ? { name: cleanName } : {}),
+                    ...(cleanPhone !== undefined ? { phone: cleanPhone } : {}),
+                    updated_at: new Date().toISOString()
+                };
+                const { data: updatedUser } = await supabaseRequest(`users?id=eq.${encodeURIComponent(nextUserId)}`, {
+                    method: 'PATCH',
+                    body: userPatch
+                });
+                linkedUser = (updatedUser && updatedUser[0]) || existingUser[0];
+            } else {
+                const { data: createdUser } = await supabaseRequest('users', {
+                    method: 'POST',
+                    body: {
+                        name: cleanName || nextStoreName || 'Store Owner',
+                        email: cleanEmail,
+                        phone: cleanPhone !== undefined ? cleanPhone : null
+                    }
+                });
+                if (createdUser && createdUser[0]) {
+                    nextUserId = createdUser[0].id;
+                    linkedUser = createdUser[0];
+                }
+            }
+        } else if (nextUserId && (cleanName || cleanPhone !== undefined)) {
+            const userPatch = {
+                ...(cleanName ? { name: cleanName } : {}),
+                ...(cleanPhone !== undefined ? { phone: cleanPhone } : {}),
+                updated_at: new Date().toISOString()
+            };
+            const { data: updatedUser } = await supabaseRequest(`users?id=eq.${encodeURIComponent(nextUserId)}`, {
+                method: 'PATCH',
+                body: userPatch
+            });
+            linkedUser = (updatedUser && updatedUser[0]) || null;
+        }
+
+        const { data } = await supabaseRequest(`stores?id=eq.${encodeURIComponent(storeId)}`, {
+            method: 'PATCH',
+            body: {
+                user_id: nextUserId,
+                store_name: nextStoreName,
+                source_url: nextSourceUrl,
+                details: mergedDetails,
+                updated_at: new Date().toISOString()
+            }
+        });
+        invalidateStoreStatusCache(existing.shopify_domain);
+        const updatedRow = (data && data[0]) || {
+            ...existing,
+            user_id: nextUserId,
+            store_name: nextStoreName,
+            source_url: nextSourceUrl,
+            details: mergedDetails
+        };
+        return formatStoreListRow(updatedRow, linkedUser || {});
+    }
+
+    const db = ensureLocalDb();
+    if (cleanEmail) {
+        let user = db.users.find(u => u.email.toLowerCase() === cleanEmail);
+        if (!user) {
+            user = {
+                id: crypto.randomUUID(),
+                name: cleanName || nextStoreName || 'Store Owner',
+                email: cleanEmail,
+                phone: cleanPhone !== undefined ? cleanPhone : null,
+                created_at: new Date().toISOString()
+            };
+            db.users.push(user);
+        } else {
+            if (cleanName) user.name = cleanName;
+            if (cleanPhone !== undefined) user.phone = cleanPhone;
+            user.updated_at = new Date().toISOString();
+        }
+        nextUserId = user.id;
+        linkedUser = user;
+    } else if (nextUserId) {
+        const user = db.users.find(u => u.id === nextUserId);
+        if (user) {
+            if (cleanName) user.name = cleanName;
+            if (cleanPhone !== undefined) user.phone = cleanPhone;
+            user.updated_at = new Date().toISOString();
+            linkedUser = user;
+        }
+    }
+
+    const store = (db.stores || []).find(s => s.id === storeId);
+    if (store) {
+        store.user_id = nextUserId;
+        store.store_name = nextStoreName;
+        store.source_url = nextSourceUrl;
+        store.details = mergedDetails;
+        store.updated_at = new Date().toISOString();
+        saveLocalDb();
+    }
+    invalidateStoreStatusCache(existing.shopify_domain);
+    return formatStoreListRow(store || existing, linkedUser || {});
 }
 
 async function deleteStore(storeId) {
@@ -804,9 +964,11 @@ module.exports = {
     isKeyRevoked,
     invalidateStoreStatusCache,
     listUsersAndStores,
+    formatStoreListRow,
     getStoreById,
     updateStoreStatus,
     updateStoreDetails,
+    updateStoreInfo,
     deleteStore,
     saveStoreSetup,
     getDashboardStats,
