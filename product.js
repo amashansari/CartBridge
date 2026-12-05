@@ -3,7 +3,7 @@
  * Handles full URLs and slugs dynamically.
  */
 
-const { dynamicApiRequest, CDN } = require('./client');
+const { dynamicApiRequest, buildUpstreamError, CDN } = require('./client');
 const { normalizeUrl } = require('./store_key');
 const { URL } = require('url');
 
@@ -52,10 +52,16 @@ async function getProductDetail(slugOrUrl, customStoreUrl = null) {
         throw new Error('A valid product slug or URL is required');
     }
 
-    const response = await dynamicApiRequest(storeUrl, 'product-details', { slug }, false);
+    const response = await dynamicApiRequest(storeUrl, 'product-details', { slug }, false, { retryable: true });
+
+    if (response.error || response.isTransientError || response.status >= 500 || response.status === 429) {
+        throw buildUpstreamError(response, 'Failed to fetch product details');
+    }
 
     if (!response.data || !response.data.data) {
-        throw new Error(response.data?.message || `Product not found for slug: ${slug}`);
+        const err = new Error(response.data?.message || `Product not found for slug: ${slug}`);
+        err.statusCode = response.status >= 400 && response.status < 500 ? response.status : 404;
+        throw err;
     }
 
     const raw = response.data.data;
@@ -105,7 +111,6 @@ async function getProductDetail(slugOrUrl, customStoreUrl = null) {
         supplier_pid: raw.pid,
         title: raw.productName,
         slug: raw.siteSlug || slug,
-        store_url: storeUrl,
         description: raw.description || '',
         category_id: raw.categoryId,
         vendor_mobile: raw.vendor_mobile_no || null,

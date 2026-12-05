@@ -1359,6 +1359,12 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
                 </div>
 
                 <div class="form-field">
+                  <label for="setup_allowed_domains">Custom Storefront Domains (Optional)</label>
+                  <input id="setup_allowed_domains" type="text" placeholder="brand.com, www.brand.com" />
+                  <div class="field-hint">Comma-separated custom domains allowed to use this key (primary Shopify domain is added automatically).</div>
+                </div>
+
+                <div class="form-field">
                   <label for="setup_shopify_token">Shopify Admin API Token</label>
                   <input id="setup_shopify_token" type="password" placeholder="shpat_••••••••••••••••••••••••••••••••" required />
                   <div class="field-hint">Starts with <code>shpat_</code>. Found under <strong>Shopify Admin &rarr; Develop apps &rarr; API credentials</strong>. Required scopes: <code>write_draft_orders</code>, <code>read_orders</code>.</div>
@@ -1372,7 +1378,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
 
                 <div class="form-field" style="margin-bottom: 24px;">
                   <label for="setup_callback_base">Public CartBridge Server URL</label>
-                  <input id="setup_callback_base" type="url" value="${safeCallback}" placeholder="https://cartbridge-0b0a.onrender.com" />
+                  <input id="setup_callback_base" type="url" value="${safeCallback}" placeholder="server url" />
                 </div>
 
                 <button type="submit" id="setupSubmitBtn" class="btn-primary" style="width: 100%;">Verify &amp; Connect Store</button>
@@ -1455,7 +1461,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
     <div class="modal-box modal-box-wide">
       <div class="modal-title">Edit Store Settings</div>
       <div class="edit-key-note">
-        <strong>Store Key stays unchanged:</strong> Updating catalog URL, merchant contact, or Shopify tokens will apply immediately without changing the <code>store_key</code> inside your Shopify theme.
+        <strong>Store Key stays unchanged:</strong> Updating Shopify Store Domain, catalog URL, merchant contact, or Shopify tokens will apply immediately without changing the <code>store_key</code> inside your Shopify theme.
       </div>
       <div id="editErrorBox" class="edit-error-box"></div>
       <form id="editStoreForm">
@@ -1466,8 +1472,8 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
             <input id="edit_store_name" type="text" required />
           </div>
           <div class="form-field">
-            <label for="edit_shopify_domain">Shopify Store Domain (Locked)</label>
-            <input id="edit_shopify_domain" type="text" disabled style="background: #f1f5f9; color: #64748b; cursor: not-allowed;" />
+            <label for="edit_shopify_domain">Shopify Store Domain</label>
+            <input id="edit_shopify_domain" type="text" placeholder="your-store.myshopify.com" required />
           </div>
         </div>
         <div class="grid-2col">
@@ -1493,6 +1499,10 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
         <div class="form-field">
           <label for="edit_source_url">Source Catalog URL</label>
           <input id="edit_source_url" type="text" placeholder="https://supplier-store.com" required />
+        </div>
+        <div class="form-field">
+          <label for="edit_allowed_domains">Allowed Custom Storefront Domains (Optional)</label>
+          <input id="edit_allowed_domains" type="text" placeholder="brand.com, www.brand.com" />
         </div>
         <div class="grid-2col">
           <div class="form-field">
@@ -1878,6 +1888,10 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       document.getElementById('edit_user_email').value = (store.user_email && store.user_email !== 'N/A') ? store.user_email : '';
       document.getElementById('edit_user_phone').value = (store.user_phone && store.user_phone !== 'N/A') ? store.user_phone : '';
       document.getElementById('edit_source_url').value = store.source_url || '';
+      const primaryShopLower = (store.shopify_domain || '').toLowerCase();
+      document.getElementById('edit_allowed_domains').value = Array.isArray(store.allowed_domains)
+        ? store.allowed_domains.filter(d => String(d || '').toLowerCase() !== primaryShopLower).join(', ')
+        : '';
       document.getElementById('edit_shopify_token').value = '';
       document.getElementById('edit_webhook_secret').value = '';
       const errBox = document.getElementById('editErrorBox');
@@ -1911,10 +1925,12 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             store_name: document.getElementById('edit_store_name').value.trim(),
+            shopify_domain: document.getElementById('edit_shopify_domain').value.trim(),
             user_name: document.getElementById('edit_user_name').value.trim(),
             user_email: document.getElementById('edit_user_email').value.trim(),
             user_phone: document.getElementById('edit_user_phone').value.trim(),
             source_url: document.getElementById('edit_source_url').value.trim(),
+            allowed_domains: document.getElementById('edit_allowed_domains').value.trim(),
             callback_base_url: document.getElementById('edit_callback_base').value.trim(),
             ...(tokenVal ? { shopify_token: tokenVal } : {}),
             ...(secretVal ? { webhook_secret: secretVal } : {})
@@ -2035,6 +2051,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
             user_email: document.getElementById('setup_user_email').value.trim(),
             source_url: document.getElementById('setup_source_url').value.trim(),
             shopify_store: document.getElementById('setup_shopify_store').value.trim(),
+            allowed_domains: document.getElementById('setup_allowed_domains').value.trim(),
             shopify_token: document.getElementById('setup_shopify_token').value.trim(),
             webhook_secret: document.getElementById('setup_webhook_secret').value.trim(),
             callback_base_url: document.getElementById('setup_callback_base').value.trim()

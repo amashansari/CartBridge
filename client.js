@@ -105,32 +105,71 @@ const CDN = {
     LOGO: 'https://cdn.cartpe.in/images/store_logo_sm/'
 };
 
+function isPrivateOrBlockedHost(hostname) {
+    if (!hostname) return true;
+    const lower = String(hostname).toLowerCase().replace(/^\[|\]$/g, '');
+    if (lower === 'localhost' || lower === '0.0.0.0' || lower === '::1' || lower === '::') return true;
+    if (lower === '169.254.169.254' || lower.startsWith('169.254.')) return true;
+    const m = lower.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (m) {
+        const o = m.slice(1).map(Number);
+        if (o.some(v => v < 0 || v > 255)) return true;
+        if (o[0] === 127 || o[0] === 10 || o[0] === 0) return true;
+        if (o[0] === 172 && o[1] >= 16 && o[1] <= 31) return true;
+        if (o[0] === 192 && o[1] === 168) return true;
+        if (o[0] === 169 && o[1] === 254) return true;
+    }
+    return false;
+}
+
 /**
- * Fetches raw text from a URL (handles HTTP/HTTPS and 30x redirects).
+ * Fetches raw text from a URL (handles HTTP/HTTPS and 30x redirects with SSRF & status guards).
  */
 function fetchText(targetUrl, redirectDepth = 0) {
     return new Promise((resolve, reject) => {
         if (redirectDepth > 5) {
-            return reject(new Error(`Too many redirects fetching ${targetUrl}`));
+            return reject(new Error('Too many upstream redirects'));
         }
-        const client = targetUrl.startsWith('https') ? https : http;
-        const req = client.get(targetUrl, {
+        let parsed;
+        try {
+            parsed = new URL(targetUrl);
+        } catch {
+            return reject(new Error('Invalid target URL'));
+        }
+        const allowTestHttp = process.env.NODE_ENV === 'test' || process.env.ALLOW_INSECURE_HTTP === '1';
+        if (!['https:', 'http:'].includes(parsed.protocol) || (!allowTestHttp && parsed.protocol !== 'https:')) {
+            return reject(new Error('Disallowed target protocol'));
+        }
+        if (!allowTestHttp && isPrivateOrBlockedHost(parsed.hostname)) {
+            return reject(new Error('Disallowed internal host'));
+        }
+
+        const client = parsed.protocol === 'https:' ? https : http;
+        const req = client.get(parsed, {
             headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
             lookup: resilientLookup,
             autoSelectFamily: false,
             timeout: 8000
         }, (res) => {
             if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-                const nextUrl = new URL(res.headers.location, targetUrl).toString();
+                const nextUrl = new URL(res.headers.location, parsed).toString();
                 res.resume();
                 return resolve(fetchText(nextUrl, redirectDepth + 1));
+            }
+            if (res.statusCode >= 400) {
+                res.resume();
+                const statusErr = new Error(`Upstream returned HTTP ${res.statusCode}`);
+                statusErr.statusCode = res.statusCode >= 500 ? 503 : res.statusCode;
+                return reject(statusErr);
             }
             let data = '';
             res.on('data', chunk => data += chunk);
             res.on('end', () => resolve(data));
         });
         req.on('timeout', () => {
-            req.destroy(new Error(`Timeout fetching ${targetUrl}`));
+            const tErr = new Error('Timeout fetching upstream bundle');
+            tErr.statusCode = 503;
+            req.destroy(tErr);
         });
         req.on('error', reject);
     });
@@ -313,12 +352,26 @@ function buildCookieHeader(cookies) {
  * @param {boolean} isMultipart - Whether to encode as multipart/form-data
  * @param {object} [options] - Optional { cookies, bearerToken, returnMeta }
  */
-async function dynamicApiRequest(storeUrl, endpoint, payload = {}, isMultipart = true, options = {}) {
-    const storeConfig = await getStoreConfig(storeUrl);
-    const encrypted = await encrypt(payload, storeConfig.keyString);
+function sleep(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
 
+function buildUpstreamError(response, fallbackMsg = 'Upstream service temporarily unavailable') {
+    const isUnavailable = !response || response.isTransientError || response.status >= 500 || response.status === 429;
+    const statusCode = isUnavailable
+        ? 503
+        : (response.status >= 400 && response.status < 500 ? response.status : 502);
+    const message = isUnavailable
+        ? 'Upstream service temporarily unavailable. Please try again shortly.'
+        : (response.data?.message || response.error || fallbackMsg);
+    const err = new Error(message);
+    err.statusCode = statusCode;
+    return err;
+}
+
+function executeDynamicApiRequestAttempt(storeConfig, endpoint, encrypted, isMultipart, options = {}) {
     return new Promise((resolve, reject) => {
-        let headers = {
+        const headers = {
             'Accept': 'application/json',
             'X-Tenant-Host': storeConfig.hostname,
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
@@ -372,41 +425,118 @@ async function dynamicApiRequest(storeUrl, endpoint, payload = {}, isMultipart =
             const setCookies = parseSetCookieHeaders(res.headers['set-cookie']);
             res.on('data', chunk => resBody += chunk);
             res.on('end', async () => {
+                const trimmed = String(resBody || '').trim();
+                const contentType = String(res.headers['content-type'] || '').toLowerCase();
+                const looksLikeHtml = trimmed.startsWith('<') || (contentType.includes('text/html') && !trimmed.startsWith('{'));
+
+                if (!trimmed || looksLikeHtml) {
+                    console.warn(`[Upstream Notice] ${storeConfig.hostname}/api/${endpoint} HTTP ${res.statusCode}: ${!trimmed ? 'empty body' : 'HTML/non-JSON response'}`);
+                    const metaPayload = {
+                        status: 503,
+                        upstreamStatus: res.statusCode,
+                        isTransientError: true,
+                        error: 'Upstream service temporarily unavailable. Please try again shortly.'
+                    };
+                    if (options.returnMeta) {
+                        metaPayload.setCookies = setCookies;
+                        metaPayload.headers = res.headers;
+                    }
+                    return resolve(metaPayload);
+                }
+
+                let parsed;
                 try {
-                    const parsed = JSON.parse(resBody);
+                    parsed = JSON.parse(trimmed);
+                } catch (parseErr) {
+                    console.warn(`[Upstream Parse Error] ${storeConfig.hostname}/api/${endpoint} HTTP ${res.statusCode}: ${parseErr.message}`);
+                    const metaPayload = {
+                        status: 503,
+                        upstreamStatus: res.statusCode,
+                        isTransientError: true,
+                        error: 'Upstream service temporarily unavailable. Please try again shortly.'
+                    };
+                    if (options.returnMeta) {
+                        metaPayload.setCookies = setCookies;
+                        metaPayload.headers = res.headers;
+                    }
+                    return resolve(metaPayload);
+                }
+
+                try {
                     const decrypted = await decrypt(parsed, storeConfig.keyString);
+                    const is5xx = res.statusCode >= 500 || res.statusCode === 429;
+                    const result = {
+                        status: is5xx ? 503 : res.statusCode,
+                        upstreamStatus: res.statusCode,
+                        isTransientError: is5xx,
+                        data: decrypted
+                    };
                     if (options.returnMeta) {
-                        return resolve({ status: res.statusCode, data: decrypted, setCookies, headers: res.headers });
+                        result.setCookies = setCookies;
+                        result.headers = res.headers;
                     }
-                    resolve({ status: res.statusCode, data: decrypted });
-                } catch (err) {
+                    return resolve(result);
+                } catch (decryptErr) {
+                    console.warn(`[Upstream Decrypt Error] ${storeConfig.hostname}/api/${endpoint} HTTP ${res.statusCode}: ${decryptErr.message}`);
+                    const result = {
+                        status: 503,
+                        upstreamStatus: res.statusCode,
+                        isTransientError: true,
+                        error: 'Upstream service temporarily unavailable. Please try again shortly.'
+                    };
                     if (options.returnMeta) {
-                        return resolve({ status: res.statusCode, raw: resBody, error: err.message, setCookies, headers: res.headers });
+                        result.setCookies = setCookies;
+                        result.headers = res.headers;
                     }
-                    resolve({ status: res.statusCode, raw: resBody, error: err.message });
+                    return resolve(result);
                 }
             });
         });
 
         req.on('timeout', () => {
-            const timeoutErr = new Error(`Dynamic API request timeout after 15s to ${storeConfig.hostname}/api/${endpoint}`);
-            timeoutErr.statusCode = 504;
+            console.warn(`[Upstream Timeout] 15s timeout calling ${storeConfig.hostname}/api/${endpoint}`);
+            const timeoutErr = new Error('Upstream service request timed out. Please try again shortly.');
+            timeoutErr.statusCode = 503;
+            timeoutErr.isTransientError = true;
             req.destroy(timeoutErr);
         });
         req.on('error', (err) => {
-            if (!err.statusCode) {
-                err.statusCode = 502;
-                err.message = `Upstream source store (${storeConfig.hostname}) is unreachable: ${err.code || err.message}`;
-            }
-            reject(err);
+            console.warn(`[Upstream Socket Error] ${storeConfig.hostname}/api/${endpoint}: ${err.code || err.message}`);
+            const sanitized = new Error('Upstream service temporarily unavailable. Please try again shortly.');
+            sanitized.statusCode = 503;
+            sanitized.isTransientError = true;
+            reject(sanitized);
         });
         req.write(bodyBuffer);
         req.end();
     });
 }
 
+async function dynamicApiRequest(storeUrl, endpoint, payload = {}, isMultipart = true, options = {}) {
+    const storeConfig = await getStoreConfig(storeUrl);
+    const maxAttempts = options.retryable === true ? 3 : 1;
+    const retryDelays = [150, 350];
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        const encrypted = await encrypt(payload, storeConfig.keyString);
+        try {
+            const result = await executeDynamicApiRequestAttempt(storeConfig, endpoint, encrypted, isMultipart, options);
+            const shouldRetry = attempt < maxAttempts && (result.isTransientError || result.status >= 500 || result.status === 429);
+            if (!shouldRetry) {
+                return result;
+            }
+        } catch (err) {
+            if (attempt >= maxAttempts) {
+                throw err;
+            }
+        }
+        await sleep(retryDelays[attempt - 1] || 300);
+    }
+}
+
 module.exports = {
     dynamicApiRequest,
+    buildUpstreamError,
     getStoreConfig,
     discoverStorePublicConfig,
     encrypt,

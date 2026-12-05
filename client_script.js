@@ -1,7 +1,7 @@
 /**
  * Universal Brand Catalog Client Script
  * 
- * Connected to live Render Gateway: https://cartbridge-0b0a.onrender.com
+ * Connected to live Render Gateway: server url
  * 
  * Usage:
  *   node client_script.js <brand_url>
@@ -15,7 +15,7 @@ const https = require('https');
 const http = require('http');
 
 // Configured with your live Render deployment by default
-const API_BASE = process.env.API_BASE_URL || 'https://cartbridge-0b0a.onrender.com';
+const API_BASE = process.env.API_BASE_URL;
 
 function get(endpoint) {
     return new Promise((resolve, reject) => {

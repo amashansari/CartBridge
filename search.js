@@ -3,7 +3,7 @@
  * Searches across any brand store catalog by keyword.
  */
 
-const { dynamicApiRequest } = require('./client');
+const { dynamicApiRequest, buildUpstreamError } = require('./client');
 const { normalizeProduct, normalizeSort } = require('./home');
 
 /**
@@ -27,7 +27,7 @@ async function searchProducts(storeUrl, query = '', options = {}) {
     }
 
     const page = Math.max(1, parseInt(options.page, 10) || 1);
-    const limit = Math.min(100, Math.max(1, parseInt(options.limit || options.per_page, 10) || 20));
+    const limit = Math.min(24, Math.max(1, parseInt(options.limit || options.per_page, 10) || 20));
     const sort = normalizeSort(options.sort || options.orderby);
 
     const payload = {
@@ -50,11 +50,10 @@ async function searchProducts(storeUrl, query = '', options = {}) {
         if (sizes.length > 0) payload.size_id = sizes;
     }
 
-    const response = await dynamicApiRequest(storeUrl, 'category-products', payload, true);
+    const response = await dynamicApiRequest(storeUrl, 'category-products', payload, true, { retryable: true });
 
-    if (!response.data || response.status >= 400 || response.data?.status === false || response.error) {
-        const msg = response.data?.message || response.error || `Failed to search products (HTTP ${response.status})`;
-        throw new Error(msg);
+    if (response.error || response.isTransientError || response.status >= 400 || !response.data || response.data?.status === false) {
+        throw buildUpstreamError(response, 'Failed to search products');
     }
 
     const rawList = response.data.data || [];
@@ -62,7 +61,6 @@ async function searchProducts(storeUrl, query = '', options = {}) {
     const totalResults = response.data.in_stock_count ?? response.data.total_product ?? products.length;
 
     return {
-        store_url: storeUrl,
         query: searchTerm,
         pagination: {
             page,

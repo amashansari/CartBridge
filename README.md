@@ -66,13 +66,13 @@ Merchants do **not** import or store supplier products inside Shopify's Products
 
 ## Hybrid Option A (Direct Browser Browsing + CartBridge Control Plane)
 
-Include `<script src="https://cartbridge-0b0a.onrender.com/cb-storefront.js"></script>` in your Shopify theme:
+Include `<script src="server url/cb-storefront.js"></script>` in your Shopify theme:
 
 ```html
-<script src="https://cartbridge-0b0a.onrender.com/cb-storefront.js"></script>
+<script src="server url/cb-storefront.js"></script>
 <script>
   const cb = window.CartBridgeDirect.createClient({
-    apiBase: "https://cartbridge-0b0a.onrender.com",
+    apiBase: "server url",
     storeKey: "{{ section.settings.store_key }}"
   });
 

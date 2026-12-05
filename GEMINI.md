@@ -15,7 +15,7 @@
 
 CartBridge is a zero-dependency Node.js multi-tenant API gateway connecting Shopify storefronts to live upstream supplier catalogs without storing supplier products in Shopify or keeping a local disk database.
 
-- **Deployment:** Render (`https://cartbridge-0b0a.onrender.com`), repository `https://github.com/amashansari/CartBridge.git` (`main` branch).
+- **Deployment:** Render (`server url`), repository `git repo` (`main` branch).
 - **Persistence:** Supabase PostgreSQL via native HTTPS REST (`db.js`). When Supabase is unreachable/unconfigured, `ensureLocalDb()` / `saveLocalDb()` use a pure in-memory fallback (`localDbState`) and never create or write `data/local_db.json`.
 - **Stateless Sealed Tokens (`store_key.js`, `auth.js`):** AES-256-GCM tokens sealed with `SHA-256(MASTER_KEY)`:
   - `cb_key_v1_shop_<domain>~...` — encrypted `{ v, s: source_url, d: shopify_store, t: shopify_token, w?: webhook_secret }`.

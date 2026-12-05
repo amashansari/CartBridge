@@ -11,6 +11,9 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const url = require('url');
+const crypto = require('crypto');
+const zlib = require('zlib');
+const vm = require('vm');
 
 // Lightweight zero-dependency .env loader (Render env vars take priority if already set)
 (function loadLocalEnv() {
@@ -38,7 +41,7 @@ const url = require('url');
 })();
 
 const { getCategories, getCategoryTree } = require('./categories');
-const { dynamicApiRequest, discoverStorePublicConfig } = require('./client');
+const { dynamicApiRequest, buildUpstreamError, discoverStorePublicConfig } = require('./client');
 const { getHomePageData, getBanners, normalizeProduct, normalizeSort } = require('./home');
 const { getProductDetail } = require('./product');
 const { getProductsByCategory } = require('./category_products');
@@ -49,7 +52,11 @@ const {
     resolveMerchantConfig,
     applyMerchantAccessOverrides,
     extractRawSessionToken,
-    normalizeUrl
+    normalizeUrl,
+    normalizeHostIdentifier,
+    isShopifyPreviewOrEditorHost,
+    verifyDomainBinding,
+    buildAllowedHostSet
 } = require('./store_key');
 const {
     buildSessionContext,
@@ -67,12 +74,20 @@ const {
 } = require('./shopper_service');
 const {
     createShopifyDraftCheckout,
+    verifyShopifyAppProxyHmac,
     handleShopifyOrderWebhook,
     inspectShopifyAccessScopes,
     verifyMerchantSetupAndGenerateKey,
     verifyAndPrepareStoreEdit,
     removeShopifyWebhooksBestEffort
 } = require('./shopify_bridge');
+const {
+    getPublicMediaBaseUrl,
+    sanitizeAndRewritePublicPayload,
+    getRewrittenCdnMap,
+    sanitizePublicErrorMessage,
+    handleMediaProxyRequest
+} = require('./media_proxy');
 const { renderSetupPage } = require('./setup_ui');
 const db = require('./db');
 const auth = require('./auth');
@@ -81,20 +96,110 @@ const { renderAdminLoginPage, renderAdminDashboardPage } = require('./admin_ui')
 const PORT = process.env.PORT || 3000;
 const HOST = '0.0.0.0';
 
-const CORS_HEADERS = {
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Store-URL, X-CB-Session, X-CB-Store-Key, X-Shopify-Domain'
+const BASE_CORS_HEADERS = {
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Store-URL, X-CB-Session, X-CB-Store-Key, X-Shopify-Domain',
+    'Access-Control-Max-Age': '86400',
+    'Vary': 'Origin'
 };
 
 const SECURITY_HEADERS = {
-    ...CORS_HEADERS,
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'SAMEORIGIN',
     'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
     'Referrer-Policy': 'strict-origin-when-cross-origin',
     'Content-Security-Policy': "default-src 'self' 'unsafe-inline' https:; img-src * data: blob:; connect-src *;"
 };
+
+function isLocalhostHost(host) {
+    const h = String(host || '').toLowerCase().split(':')[0];
+    return h === 'localhost' || h === '127.0.0.1';
+}
+
+function getCorsOriginForRequest(req, merchant = null, { isAdmin = false, allowPublicAsset = false } = {}) {
+    if (allowPublicAsset) return '*';
+    const rawOrigin = String(req?.headers?.origin || '').trim();
+    if (!rawOrigin || rawOrigin.toLowerCase() === 'null') return '';
+
+    let originHost = '';
+    try {
+        const u = new URL(rawOrigin);
+        if (!['https:', 'http:'].includes(u.protocol)) return '';
+        originHost = u.hostname.toLowerCase();
+    } catch {
+        return '';
+    }
+
+    if (isAdmin) {
+        const reqHost = String(req.headers.host || '').split(':')[0].toLowerCase();
+        return (originHost && reqHost && originHost === reqHost) ? rawOrigin : '';
+    }
+
+    if (process.env.NODE_ENV === 'test' && isLocalhostHost(originHost)) {
+        return rawOrigin;
+    }
+
+    if (isShopifyPreviewOrEditorHost(originHost)) {
+        return rawOrigin;
+    }
+
+    if (merchant && merchant.shopify_store) {
+        const allowedSet = buildAllowedHostSet(merchant.shopify_store, merchant.allowed_domains || []);
+        return allowedSet.has(originHost) ? rawOrigin : '';
+    }
+
+    if (originHost.endsWith('.myshopify.com')) {
+        return rawOrigin;
+    }
+
+    return '';
+}
+
+async function resolvePreflightCorsHeaders(req, query = {}) {
+    const rawOrigin = String(req?.headers?.origin || '').trim();
+    if (!rawOrigin || rawOrigin.toLowerCase() === 'null') {
+        return { ...BASE_CORS_HEADERS };
+    }
+    let originHost = '';
+    try {
+        const u = new URL(rawOrigin);
+        if (!['https:', 'http:'].includes(u.protocol)) return { ...BASE_CORS_HEADERS };
+        originHost = u.hostname.toLowerCase();
+    } catch {
+        return { ...BASE_CORS_HEADERS };
+    }
+
+    // Check explicit ?store_key= first if present in URL
+    if (query.store_key) {
+        try {
+            const merchant = await resolveActiveMerchant(req, query, {}, { skipDomainBinding: true });
+            const allowedOrigin = getCorsOriginForRequest(req, merchant);
+            return {
+                ...BASE_CORS_HEADERS,
+                ...(allowedOrigin ? { 'Access-Control-Allow-Origin': allowedOrigin } : {})
+            };
+        } catch {
+            return { ...BASE_CORS_HEADERS };
+        }
+    }
+
+    const reqHost = String(req.headers.host || '').split(':')[0].toLowerCase();
+    let allowOrigin = '';
+    if (
+        (process.env.NODE_ENV === 'test' && isLocalhostHost(originHost)) ||
+        (reqHost && originHost === reqHost) ||
+        isShopifyPreviewOrEditorHost(originHost) ||
+        originHost.endsWith('.myshopify.com') ||
+        (await db.isHostRegisteredInDb(originHost))
+    ) {
+        allowOrigin = rawOrigin;
+    }
+
+    return {
+        ...BASE_CORS_HEADERS,
+        ...(allowOrigin ? { 'Access-Control-Allow-Origin': allowOrigin } : {})
+    };
+}
 
 // In-memory sliding-window rate limiter (DoS / Brute-Force / Denial-of-Wallet protection)
 const rateLimitMap = new Map();
@@ -108,7 +213,7 @@ setInterval(() => {
 }, 60000).unref();
 
 function checkRateLimit(key, maxRequests = 60, windowMs = 60000) {
-    if (process.env.NODE_ENV === 'test') return; // Bypass during automated unit/load benchmark testing
+    if (process.env.NODE_ENV === 'test' && process.env.ENABLE_RATE_LIMIT_IN_TEST !== '1') return;
     const now = Date.now();
     let bucket = rateLimitMap.get(key);
     if (!bucket || now > bucket.resetTime) {
@@ -126,10 +231,12 @@ function getClientIp(req) {
     return req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress || '127.0.0.1';
 }
 
-function sendJson(res, statusCode, data) {
+function sendJson(res, statusCode, data, extraHeaders = null) {
     const jsonStr = JSON.stringify(data, null, 2);
+    const cors = extraHeaders || res._cbCorsHeaders || BASE_CORS_HEADERS;
     res.writeHead(statusCode, {
         ...SECURITY_HEADERS,
+        ...cors,
         'Content-Type': 'application/json',
         'Content-Length': Buffer.byteLength(jsonStr)
     });
@@ -187,10 +294,252 @@ function parseRequestBody(req, rawBuf) {
 }
 
 /**
- * Resolves merchant config from query, store_key, body, or headers and enforces active & non-revoked access.
+ * Minimal zero-dependency state-machine JS minifier (strips comments & excess indentation
+ * safely without corrupting string literals, template literals, or regex literals like https://).
  */
-async function resolveActiveMerchant(req, query, body = {}) {
-    let merchant = resolveMerchantConfig({ query, headers: req.headers, body });
+function stripJsCommentsAndCompact(code) {
+    let out = '';
+    const len = code.length;
+    let i = 0;
+    let state = 'NORMAL'; // NORMAL | SINGLE | DOUBLE | TEMPLATE | LINE_COMMENT | BLOCK_COMMENT | REGEX
+    let regexInClass = false;
+    let lastSigChar = ';';
+
+    const regexPredecessors = new Set(['(', '[', '{', ',', '=', ':', ';', '!', '&', '|', '?', '+', '-', '*', '/', '%', '^', '~', '<', '>', '\n']);
+
+    while (i < len) {
+        const ch = code[i];
+        const next = i + 1 < len ? code[i + 1] : '';
+
+        if (state === 'LINE_COMMENT') {
+            if (ch === '\n') {
+                state = 'NORMAL';
+                out += '\n';
+                lastSigChar = '\n';
+            }
+            i++;
+            continue;
+        }
+        if (state === 'BLOCK_COMMENT') {
+            if (ch === '*' && next === '/') {
+                state = 'NORMAL';
+                i += 2;
+                continue;
+            }
+            i++;
+            continue;
+        }
+        if (state === 'SINGLE') {
+            out += ch;
+            if (ch === '\\' && next) {
+                out += next;
+                i += 2;
+                continue;
+            }
+            if (ch === "'") {
+                state = 'NORMAL';
+                lastSigChar = "'";
+            }
+            i++;
+            continue;
+        }
+        if (state === 'DOUBLE') {
+            out += ch;
+            if (ch === '\\' && next) {
+                out += next;
+                i += 2;
+                continue;
+            }
+            if (ch === '"') {
+                state = 'NORMAL';
+                lastSigChar = '"';
+            }
+            i++;
+            continue;
+        }
+        if (state === 'TEMPLATE') {
+            out += ch;
+            if (ch === '\\' && next) {
+                out += next;
+                i += 2;
+                continue;
+            }
+            if (ch === '`') {
+                state = 'NORMAL';
+                lastSigChar = '`';
+            }
+            i++;
+            continue;
+        }
+        if (state === 'REGEX') {
+            out += ch;
+            if (ch === '\\' && next) {
+                out += next;
+                i += 2;
+                continue;
+            }
+            if (ch === '[') regexInClass = true;
+            else if (ch === ']') regexInClass = false;
+            else if (ch === '/' && !regexInClass) {
+                state = 'NORMAL';
+                lastSigChar = '/';
+            }
+            i++;
+            continue;
+        }
+
+        // NORMAL state
+        if (ch === '/' && next === '/') {
+            state = 'LINE_COMMENT';
+            i += 2;
+            continue;
+        }
+        if (ch === '/' && next === '*') {
+            state = 'BLOCK_COMMENT';
+            i += 2;
+            continue;
+        }
+        if (ch === "'") {
+            state = 'SINGLE';
+            out += ch;
+            i++;
+            continue;
+        }
+        if (ch === '"') {
+            state = 'DOUBLE';
+            out += ch;
+            i++;
+            continue;
+        }
+        if (ch === '`') {
+            state = 'TEMPLATE';
+            out += ch;
+            i++;
+            continue;
+        }
+        if (ch === '/' && regexPredecessors.has(lastSigChar)) {
+            state = 'REGEX';
+            regexInClass = false;
+            out += ch;
+            i++;
+            continue;
+        }
+
+        out += ch;
+        if (!/[ \t\r]/.test(ch)) {
+            lastSigChar = ch;
+        }
+        i++;
+    }
+
+    return out
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .filter(Boolean)
+        .join('\n')
+        .replace(/\/\/#\s*sourceMappingURL=.*$/gm, '');
+}
+
+const sdkBundleCache = new Map();
+
+function getCompiledSdkBundle(mediaBaseUrl) {
+    const sdkPath = path.join(__dirname, 'storefront_direct.js');
+    const stat = fs.statSync(sdkPath);
+    const cacheKey = `${stat.mtimeMs}::${mediaBaseUrl}`;
+    if (sdkBundleCache.has(cacheKey)) {
+        return sdkBundleCache.get(cacheKey);
+    }
+
+    let raw = fs.readFileSync(sdkPath, 'utf8');
+    // Rewrite DEFAULT_CDN prefixes so compiled SDK does not embed cdn.cartpe.in literals
+    raw = raw.replace(/https:\/\/cdn\.cartpe\.in\/images\//g, `${mediaBaseUrl}/c/`);
+
+    let minified = stripJsCommentsAndCompact(raw);
+    try {
+        new vm.Script(minified, { filename: 'cartbridge.min.js' });
+    } catch (e) {
+        console.warn('[SDK Minifier] Verification warning, serving uncompacted safe bundle:', e.message);
+        minified = raw;
+    }
+
+    const rawBuf = Buffer.from(minified, 'utf8');
+    const gzipBuf = zlib.gzipSync(rawBuf, { level: 9 });
+    const etag = `"cb-sdk-${crypto.createHash('sha256').update(rawBuf).digest('hex').slice(0, 16)}"`;
+    const entry = { rawBuf, gzipBuf, etag };
+
+    if (sdkBundleCache.size >= 20) {
+        sdkBundleCache.clear();
+    }
+    sdkBundleCache.set(cacheKey, entry);
+    return entry;
+}
+
+function sendSdkBundle(req, res, { versioned = false } = {}) {
+    const mediaBase = getPublicMediaBaseUrl(req);
+    const bundle = getCompiledSdkBundle(mediaBase);
+    const clientEtag = req.headers['if-none-match'];
+    const cacheControl = versioned
+        ? 'public, max-age=31536000, immutable'
+        : 'public, max-age=3600';
+
+    if (clientEtag && clientEtag === bundle.etag) {
+        res.writeHead(304, {
+            'ETag': bundle.etag,
+            'Cache-Control': cacheControl,
+            'Vary': 'Accept-Encoding',
+            'Access-Control-Allow-Origin': '*'
+        });
+        return res.end();
+    }
+
+    const acceptEncoding = String(req.headers['accept-encoding'] || '').toLowerCase();
+    const supportsGzip = acceptEncoding.includes('gzip');
+    const outBuf = supportsGzip ? bundle.gzipBuf : bundle.rawBuf;
+
+    res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Max-Age': '86400',
+        'Cross-Origin-Resource-Policy': 'cross-origin',
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Cache-Control': cacheControl,
+        'Vary': 'Accept-Encoding',
+        'ETag': bundle.etag,
+        ...(supportsGzip ? { 'Content-Encoding': 'gzip' } : {}),
+        'Content-Length': outBuf.length
+    });
+    return res.end(outBuf);
+}
+
+function isSensitiveProxyEndpoint(pathname) {
+    return pathname === '/api/checkout/shopify-draft' ||
+        pathname === '/api/orders' ||
+        pathname === '/api/orders/cancel' ||
+        pathname.startsWith('/api/auth/');
+}
+
+function getMerchantSupplierHosts(merchant) {
+    if (!merchant?.source_url) return [];
+    try {
+        return [new URL(merchant.source_url).hostname.toLowerCase()];
+    } catch {
+        return [];
+    }
+}
+
+function sendStorefrontJson(req, res, statusCode, data, merchant = null) {
+    const mediaBase = getPublicMediaBaseUrl(req);
+    const supplierHosts = getMerchantSupplierHosts(merchant);
+    const sanitized = sanitizeAndRewritePublicPayload(data, mediaBase, { supplierHosts });
+    return sendJson(res, statusCode, sanitized);
+}
+
+/**
+ * Resolves merchant config from query, store_key, body, or headers and enforces active,
+ * non-revoked, registered-domain, and App Proxy HMAC access checks.
+ */
+async function resolveActiveMerchant(req, query, body = {}, opts = {}) {
+    let merchant = resolveMerchantConfig({ query, headers: req.headers, body, deferDomainBinding: true });
     const targetDomain = merchant.shopify_store || query.shop || req.headers['x-shopify-domain'] || req.headers['x-shopify-shop-domain'] || '';
     if (targetDomain || merchant.store_key) {
         const access = await db.verifyStoreAccess(targetDomain, merchant.store_key);
@@ -199,24 +548,56 @@ async function resolveActiveMerchant(req, query, body = {}) {
         }
         merchant = applyMerchantAccessOverrides(merchant, access);
     }
-    return merchant;
-}
 
-/**
- * Resolves source store URL from query, store_key, body, header, or default.
- * Enforces store active/disabled status and key revocation.
- */
-async function resolveStoreUrl(req, query, body = {}) {
-    const merchant = await resolveActiveMerchant(req, query, body);
-    return merchant.source_url;
+    const corsOrigin = getCorsOriginForRequest(req, merchant);
+    if (opts.res) {
+        opts.res._cbCorsHeaders = {
+            ...BASE_CORS_HEADERS,
+            ...(corsOrigin ? { 'Access-Control-Allow-Origin': corsOrigin } : {})
+        };
+    }
+
+    const pathname = opts.pathname || '';
+    const hasProxySignature = query?.signature !== undefined && String(query.signature).trim() !== '';
+    const requireProxyHmac = isSensitiveProxyEndpoint(pathname) &&
+        (process.env.REQUIRE_APP_PROXY_HMAC === '1' || Boolean(merchant?.require_app_proxy_hmac));
+
+    let hasValidProxyHmac = false;
+    if (hasProxySignature || requireProxyHmac) {
+        const candidateSecrets = [
+            merchant?.webhook_secret,
+            process.env.SHOPIFY_API_SECRET,
+            process.env.SHOPIFY_CLIENT_SECRET,
+            process.env.SHOPIFY_APP_SECRET
+        ];
+        verifyShopifyAppProxyHmac(query, candidateSecrets, {
+            authorizedStore: merchant.shopify_store,
+            allowedDomains: merchant.allowed_domains || []
+        });
+        hasValidProxyHmac = true;
+    }
+
+    if (!opts.skipDomainBinding && merchant.shopify_store) {
+        verifyDomainBinding({
+            headers: req.headers,
+            query,
+            body,
+            authorizedStore: merchant.shopify_store,
+            allowedDomains: merchant.allowed_domains || [],
+            requireOrigin: process.env.REQUIRE_ORIGIN_FOR_STORE_KEY === '1',
+            hasValidProxyHmac
+        });
+    }
+
+    return merchant;
 }
 
 /**
  * Resolves both merchant config (for Shopify Draft Orders) and shopper session context.
  * Enforces store active/disabled status and key revocation.
  */
-async function resolveShopperAndMerchant(req, query, body = {}) {
-    const merchant = await resolveActiveMerchant(req, query, body);
+async function resolveShopperAndMerchant(req, query, body = {}, opts = {}) {
+    const merchant = opts.merchant || await resolveActiveMerchant(req, query, body, opts);
     const rawSession = extractRawSessionToken(req, body, query);
     const session = buildSessionContext({
         sessionToken: rawSession,
@@ -265,14 +646,17 @@ function assertPublicBootstrapSafe(payload) {
 }
 
 const server = http.createServer(async (req, res) => {
-    if (req.method === 'OPTIONS') {
-        res.writeHead(204, CORS_HEADERS);
-        return res.end();
-    }
-
     const parsedUrl = url.parse(req.url, true);
     const pathname = parsedUrl.pathname.replace(/\/$/, '') || '/';
     const query = parsedUrl.query;
+
+    if (req.method === 'OPTIONS') {
+        const corsHeaders = (pathname.startsWith('/media/') || pathname.startsWith('/sdk/') || pathname === '/cb-storefront.js')
+            ? { ...BASE_CORS_HEADERS, 'Access-Control-Allow-Origin': '*' }
+            : await resolvePreflightCorsHeaders(req, query);
+        res.writeHead(204, corsHeaders);
+        return res.end();
+    }
 
     // Static browser probes (no-op)
     if (pathname === '/favicon.ico') {
@@ -283,22 +667,37 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(200, { 'Content-Type': 'text/plain' });
         return res.end('User-agent: *\nDisallow: /admin\n');
     }
-    if (pathname === '/cb-storefront.js' && req.method === 'GET') {
+
+    // Branded CDN / Image Proxy endpoint (/media/c/<bucket>/<file> or /media/s/<signed>)
+    if (pathname.startsWith('/media/')) {
         try {
-            const sdkPath = path.join(__dirname, 'storefront_direct.js');
-            const sdkBody = fs.readFileSync(sdkPath, 'utf8');
-            res.writeHead(200, {
-                ...SECURITY_HEADERS,
-                'Content-Type': 'application/javascript; charset=utf-8',
-                'Cache-Control': 'public, max-age=300',
-                'Content-Length': Buffer.byteLength(sdkBody)
-            });
-            return res.end(sdkBody);
+            checkRateLimit(`media_ip_${getClientIp(req)}`, Number(process.env.RATE_LIMIT_MEDIA_PER_MIN || 240), 60000);
+            return handleMediaProxyRequest(req, res, pathname);
         } catch (err) {
-            return sendJson(res, 500, { status: 'error', message: 'Failed to load storefront direct client' });
+            const status = err.statusCode || 429;
+            if (status === 429 && err.details?.retry_after) {
+                res.setHeader('Retry-After', String(err.details.retry_after));
+            }
+            return sendJson(res, status, { status: 'error', message: err.message });
         }
     }
 
+    // Hosted minified/gzipped SDK bundle
+    if ((pathname === '/sdk/cartbridge.min.js' || pathname === '/sdk/v1/cartbridge.min.js') && req.method === 'GET') {
+        try {
+            checkRateLimit(`sdk_ip_${getClientIp(req)}`, Number(process.env.RATE_LIMIT_MEDIA_PER_MIN || 240), 60000);
+            return sendSdkBundle(req, res, { versioned: pathname.startsWith('/sdk/v1/') });
+        } catch (err) {
+            const status = err.statusCode || 500;
+            return sendJson(res, status, { status: 'error', message: status === 429 ? err.message : 'Failed to load storefront SDK bundle' });
+        }
+    }
+
+    if (pathname === '/cb-storefront.js' && req.method === 'GET') {
+        return sendSdkBundle(req, res, { versioned: false });
+    }
+
+    let activeMerchant = null;
     try {
         // ------------------------------------------------------------
         // Shopify Orders Webhook (MUST verify raw body bytes before JSON parse)
@@ -314,12 +713,27 @@ const server = http.createServer(async (req, res) => {
         const rawBody = hasBodyMethod ? await readRawBody(req) : Buffer.alloc(0);
         const body = hasBodyMethod ? parseRequestBody(req, rawBody) : {};
 
-        // Resolve storeUrl only for storefront catalog/product routes
+        // Resolve storeUrl & enforce domain binding / rate limits on storefront routes
         let storeUrl = '';
         const isStorefrontRoute = pathname.startsWith('/api/') &&
-                                  !pathname.startsWith('/api/admin');
+                                  !pathname.startsWith('/api/admin') &&
+                                  pathname !== '/api/setup/store-key';
+        if (pathname.startsWith('/api/admin') || pathname === '/api/setup/store-key') {
+            const adminCors = getCorsOriginForRequest(req, null, { isAdmin: true });
+            res._cbCorsHeaders = {
+                ...BASE_CORS_HEADERS,
+                ...(adminCors ? { 'Access-Control-Allow-Origin': adminCors } : {})
+            };
+        }
         if (isStorefrontRoute) {
-            storeUrl = await resolveStoreUrl(req, query, body);
+            const clientIp = getClientIp(req);
+            checkRateLimit(`api_ip_${clientIp}`, Number(process.env.RATE_LIMIT_IP_PER_MIN || 120), 60000);
+            activeMerchant = await resolveActiveMerchant(req, query, body, { res, pathname });
+            if (activeMerchant.store_key) {
+                const keyHash16 = crypto.createHash('sha256').update(activeMerchant.store_key).digest('hex').slice(0, 16);
+                checkRateLimit(`api_key_${keyHash16}`, Number(process.env.RATE_LIMIT_STORE_PER_MIN || 600), 60000);
+            }
+            storeUrl = activeMerchant.source_url;
         }
 
         console.log(`[${new Date().toISOString()}] ${req.method} ${pathname}${storeUrl ? ` (Store: ${storeUrl})` : ''}`);
@@ -448,7 +862,9 @@ const server = http.createServer(async (req, res) => {
             const prepared = await verifyAndPrepareStoreEdit({
                 existingStore: existing,
                 store_name: body.store_name,
+                shopify_domain: body.shopify_domain !== undefined ? body.shopify_domain : body.shopify_store,
                 source_url: body.source_url,
+                allowed_domains: body.allowed_domains,
                 shopify_token: body.shopify_token,
                 webhook_secret: body.webhook_secret,
                 callback_base_url: body.callback_base_url !== undefined ? body.callback_base_url : defaultBase
@@ -456,6 +872,7 @@ const server = http.createServer(async (req, res) => {
 
             const updated = await db.updateStoreInfo(storeId, {
                 store_name: prepared.store_name,
+                shopify_domain: prepared.shopify_domain,
                 source_url: prepared.source_url,
                 user_name: body.user_name,
                 user_email: body.user_email,
@@ -503,7 +920,14 @@ const server = http.createServer(async (req, res) => {
                 const effectiveKey = store.details?.active_config_key || store.store_key;
                 const config = decodeStoreKey(effectiveKey);
                 const scopeInfo = await inspectShopifyAccessScopes(config.shopify_store, config.shopify_token);
+                const mergedDomains = db.canonicalDomainList([
+                    store.shopify_domain,
+                    scopeInfo.shop?.myshopify_domain || '',
+                    scopeInfo.shop?.domain || '',
+                    ...(Array.isArray(store.details?.allowed_domains) ? store.details.allowed_domains : [])
+                ]);
                 await db.updateStoreDetails(storeId, {
+                    allowed_domains: mergedDomains,
                     missing_scopes: scopeInfo.missingScopes,
                     granted_scopes: scopeInfo.scopes,
                     ready_for_checkout: scopeInfo.readyForCheckout,
@@ -589,6 +1013,7 @@ const server = http.createServer(async (req, res) => {
             const result = await verifyMerchantSetupAndGenerateKey({
                 source_url: body.source_url,
                 shopify_store: body.shopify_store,
+                allowed_domains: body.allowed_domains || [],
                 shopify_token: body.shopify_token,
                 webhook_secret: body.webhook_secret || '',
                 callback_base_url: body.callback_base_url || defaultBase
@@ -606,6 +1031,7 @@ const server = http.createServer(async (req, res) => {
                 details: {
                     currency: result.shopify_currency,
                     categories_found: result.categories_found,
+                    allowed_domains: result.allowed_domains || [],
                     webhook_status: result.webhook_status,
                     granted_scopes: result.granted_scopes,
                     ready_for_checkout: result.ready_for_checkout,
@@ -632,20 +1058,20 @@ const server = http.createServer(async (req, res) => {
         }
 
         // ============================================================
-        // CATALOG READ ROUTES (Unchanged behavior)
+        // CATALOG READ ROUTES (Rewritten CDN & Source-Domain Masked)
         // ============================================================
         if (pathname === '/api/products' && req.method === 'GET') {
             if (query.category) {
                 const result = await getProductsByCategory(storeUrl, query.category, query);
-                return sendJson(res, 200, { status: 'success', data: result });
+                return sendStorefrontJson(req, res, 200, { status: 'success', data: result }, activeMerchant);
             }
             if (query.q || query.query) {
                 const result = await searchProducts(storeUrl, query.q || query.query, query);
-                return sendJson(res, 200, { status: 'success', data: result });
+                return sendStorefrontJson(req, res, 200, { status: 'success', data: result }, activeMerchant);
             }
 
             const page = Math.max(1, parseInt(query.page, 10) || 1);
-            const limit = Math.min(100, Math.max(1, parseInt(query.limit || query.per_page, 10) || 20));
+            const limit = Math.min(24, Math.max(1, parseInt(query.limit || query.per_page, 10) || 20));
             const sort = normalizeSort(query.sort || query.orderby);
 
             const payload = { page, per_page: limit, orderby: sort, with_count: 1 };
@@ -662,37 +1088,34 @@ const server = http.createServer(async (req, res) => {
                 if (sizes.length > 0) payload.size_id = sizes;
             }
 
-            const response = await dynamicApiRequest(storeUrl, 'category-products', payload, true);
-            if (response.status >= 400 || response.data?.status === false || response.error) {
-                const upstreamMsg = response.data?.message || response.error || 'Failed to fetch catalog from source store';
-                const errorStatus = response.error ? 502 : (response.status >= 500 ? 502 : (response.status || 502));
-                throw new HttpError(errorStatus, upstreamMsg);
+            const response = await dynamicApiRequest(storeUrl, 'category-products', payload, true, { retryable: true });
+            if (response.error || response.isTransientError || response.status >= 400 || !response.data || response.data?.status === false) {
+                throw buildUpstreamError(response, 'Failed to fetch catalog');
             }
             const rawList = response.data?.data || [];
             const products = rawList.map(normalizeProduct);
             const total = response.data?.in_stock_count ?? response.data?.total_product ?? products.length;
 
-            return sendJson(res, 200, {
+            return sendStorefrontJson(req, res, 200, {
                 status: 'success',
                 data: {
-                    store_url: storeUrl,
                     pagination: { page, limit, total_in_stock: total, has_more: page * limit < total },
                     products
                 }
-            });
+            }, activeMerchant);
         }
 
         if (pathname === '/api/search' && req.method === 'GET') {
             const searchTerm = query.q || query.query || query.search || '';
             const result = await searchProducts(storeUrl, searchTerm, query);
-            return sendJson(res, 200, { status: 'success', data: result });
+            return sendStorefrontJson(req, res, 200, { status: 'success', data: result }, activeMerchant);
         }
 
         const categoryMatch = pathname.match(/^\/api\/categor(?:y|ies)\/([^\/]+)\/products$/);
         if (categoryMatch && req.method === 'GET') {
             const identifier = decodeURIComponent(categoryMatch[1]);
             const result = await getProductsByCategory(storeUrl, identifier, query);
-            return sendJson(res, 200, { status: 'success', data: result });
+            return sendStorefrontJson(req, res, 200, { status: 'success', data: result }, activeMerchant);
         }
 
         if (pathname === '/api/product' && req.method === 'GET') {
@@ -702,57 +1125,67 @@ const server = http.createServer(async (req, res) => {
             }
             const overrideStore = query.store ? normalizeUrl(query.store) : (String(target).startsWith('http') ? null : storeUrl);
             const product = await getProductDetail(target, overrideStore);
-            return sendJson(res, 200, { status: 'success', data: product });
+            return sendStorefrontJson(req, res, 200, { status: 'success', data: product }, activeMerchant);
         }
 
         if (pathname.startsWith('/api/product/') && req.method === 'GET') {
             const pathSlug = decodeURIComponent(pathname.replace('/api/product/', ''));
             const product = await getProductDetail(pathSlug, storeUrl);
-            return sendJson(res, 200, { status: 'success', data: product });
+            return sendStorefrontJson(req, res, 200, { status: 'success', data: product }, activeMerchant);
         }
 
         if (pathname === '/api/storefront/bootstrap' && req.method === 'GET') {
             const publicConfig = await discoverStorePublicConfig(storeUrl);
             const originBase = publicConfig.store_url;
-            const bootstrapPayload = assertPublicBootstrapSafe({
-                store_url: originBase,
-                aes_key: publicConfig.aes_key,
-                cdn: publicConfig.cdn,
-                direct_mode: {
-                    enabled: true,
-                    method: 'POST',
-                    encoding: 'multipart/form-data',
-                    omit_custom_headers: true,
-                    credentials: 'omit',
-                    endpoints: {
-                        category_products: `${originBase}/api/category-products`,
-                        product_details: `${originBase}/api/product-details`,
-                        all_category: `${originBase}/api/all-category`
-                    }
-                }
-            });
+            const mediaBase = getPublicMediaBaseUrl(req);
+            const rewrittenCdn = getRewrittenCdnMap(publicConfig.cdn, mediaBase);
+            const hideBootstrapSource = process.env.HIDE_SOURCE_DOMAINS === '1' || process.env.ENABLE_DIRECT_BOOTSTRAP === '0';
 
+            const rawBootstrap = hideBootstrapSource
+                ? {
+                    cdn: rewrittenCdn,
+                    direct_mode: { enabled: false }
+                }
+                : {
+                    store_url: originBase,
+                    aes_key: publicConfig.aes_key,
+                    cdn: rewrittenCdn,
+                    direct_mode: {
+                        enabled: true,
+                        method: 'POST',
+                        encoding: 'multipart/form-data',
+                        omit_custom_headers: true,
+                        credentials: 'omit',
+                        endpoints: {
+                            category_products: `${originBase}/api/category-products`,
+                            product_details: `${originBase}/api/product-details`,
+                            all_category: `${originBase}/api/all-category`
+                        }
+                    }
+                };
+
+            const bootstrapPayload = assertPublicBootstrapSafe(rawBootstrap);
             return sendJson(res, 200, { status: 'success', data: bootstrapPayload });
         }
 
         if (pathname === '/api/home' && req.method === 'GET') {
             const homeData = await getHomePageData(storeUrl);
-            return sendJson(res, 200, { status: 'success', data: homeData });
+            return sendStorefrontJson(req, res, 200, { status: 'success', data: homeData }, activeMerchant);
         }
 
         if (pathname === '/api/home/banners' && req.method === 'GET') {
             const banners = await getBanners(storeUrl);
-            return sendJson(res, 200, { status: 'success', total: banners.length, data: banners });
+            return sendStorefrontJson(req, res, 200, { status: 'success', total: banners.length, data: banners }, activeMerchant);
         }
 
         if (pathname === '/api/categories' && req.method === 'GET') {
             const categories = await getCategories(storeUrl);
-            return sendJson(res, 200, { status: 'success', total: categories.length, data: categories });
+            return sendStorefrontJson(req, res, 200, { status: 'success', total: categories.length, data: categories }, activeMerchant);
         }
 
         if (pathname === '/api/categories/tree' && req.method === 'GET') {
             const tree = await getCategoryTree(storeUrl);
-            return sendJson(res, 200, { status: 'success', total: tree.length, data: tree });
+            return sendStorefrontJson(req, res, 200, { status: 'success', total: tree.length, data: tree }, activeMerchant);
         }
 
         // ============================================================
@@ -760,32 +1193,32 @@ const server = http.createServer(async (req, res) => {
         // ============================================================
         if (pathname === '/api/auth/send-otp' && req.method === 'POST') {
             checkRateLimit(`otp_send_${getClientIp(req)}_${body.mobile_no || ''}`, 5, 60000);
-            const { session } = await resolveShopperAndMerchant(req, query, body);
+            const { session } = await resolveShopperAndMerchant(req, query, body, { merchant: activeMerchant });
             const result = await sendOtp(session, { mobile_no: body.mobile_no, resend: body.resend });
-            return sendJson(res, 200, { status: 'success', data: result });
+            return sendStorefrontJson(req, res, 200, { status: 'success', data: result }, activeMerchant);
         }
 
         if (pathname === '/api/auth/verify-otp' && req.method === 'POST') {
             checkRateLimit(`otp_verify_${getClientIp(req)}_${body.mobile_no || ''}`, 10, 60000);
-            const { session } = await resolveShopperAndMerchant(req, query, body);
+            const { session } = await resolveShopperAndMerchant(req, query, body, { merchant: activeMerchant });
             const result = await verifyOtp(session, { mobile_no: body.mobile_no, otp: body.otp });
-            return sendJson(res, 200, {
+            return sendStorefrontJson(req, res, 200, {
                 status: 'success',
                 data: {
                     user: result.user,
                     session_token: result.session_token,
                     message: result.message
                 }
-            });
+            }, activeMerchant);
         }
 
         if (pathname === '/api/auth/me' && req.method === 'GET') {
-            const { session } = await resolveShopperAndMerchant(req, query, body);
+            const { session } = await resolveShopperAndMerchant(req, query, body, { merchant: activeMerchant });
             if (!session.isAuthenticated) {
-                return sendJson(res, 200, { status: 'success', data: { authenticated: false, user: null, address: null } });
+                return sendStorefrontJson(req, res, 200, { status: 'success', data: { authenticated: false, user: null, address: null } }, activeMerchant);
             }
             const profile = await getSavedAddress(session);
-            return sendJson(res, 200, {
+            return sendStorefrontJson(req, res, 200, {
                 status: 'success',
                 data: {
                     authenticated: true,
@@ -793,7 +1226,7 @@ const server = http.createServer(async (req, res) => {
                     address: profile.address,
                     session_token: profile.session_token
                 }
-            });
+            }, activeMerchant);
         }
 
         if (pathname === '/api/geo/pincode' && req.method === 'GET') {
@@ -801,32 +1234,32 @@ const server = http.createServer(async (req, res) => {
             if (!/^\d{6}$/.test(cleanPin)) {
                 throw new HttpError(400, 'Please enter a valid 6-digit pincode.');
             }
-            const { session } = await resolveShopperAndMerchant(req, query, body);
+            const { session } = await resolveShopperAndMerchant(req, query, body, { merchant: activeMerchant });
             const geo = await lookupPincode(storeUrl, cleanPin, session);
-            return sendJson(res, 200, {
+            return sendStorefrontJson(req, res, 200, {
                 status: 'success',
                 data: geo || { city: '', state: '' }
-            });
+            }, activeMerchant);
         }
 
         // ============================================================
         // LIVE CART ROUTES
         // ============================================================
         if (pathname === '/api/cart' && req.method === 'GET') {
-            const { session } = await resolveShopperAndMerchant(req, query, body);
+            const { session } = await resolveShopperAndMerchant(req, query, body, { merchant: activeMerchant });
             const result = await getCart(session);
-            return sendJson(res, 200, {
+            return sendStorefrontJson(req, res, 200, {
                 status: 'success',
                 data: {
                     ...result.cart,
                     authenticated: result.session.isAuthenticated,
                     session_token: result.session_token
                 }
-            });
+            }, activeMerchant);
         }
 
         if (pathname === '/api/cart/add' && req.method === 'POST') {
-            const { session } = await resolveShopperAndMerchant(req, query, body);
+            const { session } = await resolveShopperAndMerchant(req, query, body, { merchant: activeMerchant });
             const result = await addToCart(session, {
                 product_id: body.product_id,
                 slug: body.slug,
@@ -835,68 +1268,68 @@ const server = http.createServer(async (req, res) => {
                 qty: body.qty || body.quantity || 1,
                 color: body.color || 0
             });
-            return sendJson(res, 200, {
+            return sendStorefrontJson(req, res, 200, {
                 status: 'success',
                 message: result.message,
                 data: {
                     ...result.cart,
                     session_token: result.session_token
                 }
-            });
+            }, activeMerchant);
         }
 
         if (pathname === '/api/cart/update' && req.method === 'POST') {
-            const { session } = await resolveShopperAndMerchant(req, query, body);
+            const { session } = await resolveShopperAndMerchant(req, query, body, { merchant: activeMerchant });
             const cartId = body.cart_id || body.id;
             const quantity = body.qty || body.quantity || 1;
             const result = await updateCartQty(session, { cart_id: cartId, qty: quantity });
-            return sendJson(res, 200, {
+            return sendStorefrontJson(req, res, 200, {
                 status: 'success',
                 message: result.message,
                 data: {
                     ...result.cart,
                     session_token: result.session_token
                 }
-            });
+            }, activeMerchant);
         }
 
         if (pathname === '/api/cart/remove' && req.method === 'POST') {
-            const { session } = await resolveShopperAndMerchant(req, query, body);
+            const { session } = await resolveShopperAndMerchant(req, query, body, { merchant: activeMerchant });
             const cartId = body.cart_id || body.id || body.add_to_cart_id;
             const result = await removeCartItem(session, { cart_id: cartId });
-            return sendJson(res, 200, {
+            return sendStorefrontJson(req, res, 200, {
                 status: 'success',
                 message: result.message,
                 data: {
                     ...result.cart,
                     session_token: result.session_token
                 }
-            });
+            }, activeMerchant);
         }
 
         // ============================================================
         // PAST ORDERS ROUTES
         // ============================================================
         if (pathname === '/api/orders' && req.method === 'GET') {
-            const { session } = await resolveShopperAndMerchant(req, query, body);
+            const { session } = await resolveShopperAndMerchant(req, query, body, { merchant: activeMerchant });
             const result = await getPastOrders(session, {
                 page: query.page,
                 orderBy: query.orderBy || 'desc'
             });
-            return sendJson(res, 200, { status: 'success', data: result });
+            return sendStorefrontJson(req, res, 200, { status: 'success', data: result }, activeMerchant);
         }
 
         if (pathname === '/api/orders/cancel' && req.method === 'POST') {
-            const { session } = await resolveShopperAndMerchant(req, query, body);
+            const { session } = await resolveShopperAndMerchant(req, query, body, { merchant: activeMerchant });
             const result = await cancelOrder(session, { order_id: body.order_id });
-            return sendJson(res, 200, { status: 'success', data: result });
+            return sendStorefrontJson(req, res, 200, { status: 'success', data: result }, activeMerchant);
         }
 
         // ============================================================
         // CHECKOUT & ORDER PLACEMENT ROUTES
         // ============================================================
         if (pathname === '/api/checkout/shopify-draft' && req.method === 'POST') {
-            const { merchant, session } = await resolveShopperAndMerchant(req, query, body);
+            const { merchant, session } = await resolveShopperAndMerchant(req, query, body, { merchant: activeMerchant });
             const draft = await createShopifyDraftCheckout(merchant, session, {
                 payment_mode: body.payment_mode || 'cod',
                 shipping_address: body.shipping_address || null
@@ -905,14 +1338,14 @@ const server = http.createServer(async (req, res) => {
         }
 
         if (pathname === '/api/checkout/order' && req.method === 'POST') {
-            const { session } = await resolveShopperAndMerchant(req, query, body);
+            const { session } = await resolveShopperAndMerchant(req, query, body, { merchant: activeMerchant });
             const placed = await placeSourceOrder(session, {
                 shippingAddress: body.shipping_address || body,
                 paymentMode: body.payment_mode || 'cod',
                 expectedItems: body.expected_items || [],
                 coupon: body.coupon || {}
             });
-            return sendJson(res, 200, {
+            return sendStorefrontJson(req, res, 200, {
                 status: 'success',
                 data: {
                     message: placed.message,
@@ -920,7 +1353,7 @@ const server = http.createServer(async (req, res) => {
                     order: placed.source_response,
                     session_token: placed.session_token
                 }
-            });
+            }, activeMerchant);
         }
 
         if (pathname === '/api/checkout/prepaid/init' && req.method === 'POST') {
@@ -938,23 +1371,33 @@ const server = http.createServer(async (req, res) => {
 
     } catch (err) {
         const statusCode = err.statusCode || 500;
-        if (statusCode >= 500 && statusCode !== 501) {
+        if (statusCode === 503) {
+            console.warn(`[UPSTREAM NOTICE 503] ${req.method} ${pathname}: ${err.message}`);
+        } else if (statusCode >= 500 && statusCode !== 501) {
             console.error(`[SERVER ERROR] ${req.method} ${pathname}:`, err);
         } else {
             const detailStr = err.details ? ` ${JSON.stringify(err.details)}` : '';
             console.warn(`[CLIENT NOTICE ${statusCode}] ${req.method} ${pathname}: ${err.message}${detailStr}`);
         }
 
-        // Sanitize internal error messages in production to prevent information disclosure
-        const clientMessage = (statusCode === 500)
+        // Sanitize internal error messages & scrub supplier domains from public API errors
+        const supplierHosts = getMerchantSupplierHosts(activeMerchant);
+        const rawClientMessage = (statusCode === 500)
             ? 'Internal Server Error'
             : (err.message || 'Internal Server Error');
+        const clientMessage = (!pathname.startsWith('/api/admin') && pathname !== '/api/setup/store-key')
+            ? sanitizePublicErrorMessage(rawClientMessage, supplierHosts)
+            : rawClientMessage;
+
+        const retryHeaders = (statusCode === 429 && err.details?.retry_after)
+            ? { ...(res._cbCorsHeaders || BASE_CORS_HEADERS), 'Retry-After': String(err.details.retry_after) }
+            : null;
 
         sendJson(res, statusCode, {
             status: 'error',
             message: clientMessage,
             ...(err.details ? { details: err.details } : {})
-        });
+        }, retryHeaders);
     }
 });
 

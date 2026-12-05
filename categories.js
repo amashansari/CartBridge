@@ -3,7 +3,7 @@
  * Fetches and normalizes product categories for any store URL.
  */
 
-const { dynamicApiRequest, CDN } = require('./client');
+const { dynamicApiRequest, buildUpstreamError, CDN } = require('./client');
 
 /**
  * Fetches all product categories for a given store URL.
@@ -13,10 +13,10 @@ async function getCategories(storeUrl) {
     if (!storeUrl) {
         throw new Error('Source store URL is required');
     }
-    const response = await dynamicApiRequest(storeUrl, 'all-category', {}, true);
+    const response = await dynamicApiRequest(storeUrl, 'all-category', {}, true, { retryable: true });
 
-    if (!response.data || !response.data.success) {
-        throw new Error(response.data?.message || `Failed to fetch categories (HTTP ${response.status})`);
+    if (response.error || response.isTransientError || response.status >= 400 || !response.data || !response.data.success) {
+        throw buildUpstreamError(response, 'Failed to fetch categories');
     }
 
     const rawCategories = response.data?.data?.categories || [];
@@ -38,10 +38,10 @@ async function getCategoryTree(storeUrl) {
     if (!storeUrl) {
         throw new Error('Source store URL is required');
     }
-    const response = await dynamicApiRequest(storeUrl, 'header-menu-category', {}, true);
+    const response = await dynamicApiRequest(storeUrl, 'header-menu-category', {}, true, { retryable: true });
 
-    if (!response.data || !response.data.status) {
-        throw new Error(response.data?.message || `Failed to fetch category tree (HTTP ${response.status})`);
+    if (response.error || response.isTransientError || response.status >= 400 || !response.data || !response.data.status) {
+        throw buildUpstreamError(response, 'Failed to fetch category tree');
     }
 
     const menu = response.data?.data || [];

@@ -16,12 +16,16 @@ const {
     resolveMerchantConfig,
     applyMerchantAccessOverrides,
     normalizeUrl,
+    normalizeHostIdentifier,
+    normalizeAllowedDomains,
+    normalizeShopifyDomain,
+    buildAllowedHostSet,
     decodeSessionToken,
     createSessionToken,
     createShippingToken,
     decodeShippingToken
 } = require('./store_key');
-const { verifyStoreAccess } = require('./db');
+const { verifyStoreAccess, isShopifyDomainTakenByOtherStore } = require('./db');
 const { getCategories } = require('./categories');
 const {
     getCart,
@@ -315,6 +319,82 @@ function verifyShopifyWebhookHmac(rawBodyBuffer, hmacHeader, secrets = []) {
     throw new HttpError(401, 'Invalid Shopify webhook HMAC signature.');
 }
 
+/**
+ * Verifies a Shopify App Proxy HMAC-SHA256 `signature` query parameter with constant-time comparison,
+ * optional timestamp freshness window (anti-replay), and merchant shop binding.
+ */
+function verifyShopifyAppProxyHmac(queryParams = {}, secrets = [], options = {}) {
+    const signature = String(queryParams?.signature || '').trim().toLowerCase();
+    if (!signature || !/^[a-f0-9]{64}$/.test(signature)) {
+        throw new HttpError(403, 'Forbidden: invalid or missing Shopify App Proxy signature', {
+            code: 'INVALID_APP_PROXY_SIGNATURE'
+        });
+    }
+
+    const validSecrets = (Array.isArray(secrets) ? secrets : [secrets])
+        .map(s => String(s || '').trim())
+        .filter(Boolean);
+    if (validSecrets.length === 0) {
+        throw new HttpError(403, 'Forbidden: Shopify App Proxy signing secret is not configured for this store', {
+            code: 'MISSING_APP_PROXY_SECRET'
+        });
+    }
+
+    const maxAgeSeconds = Number(options.maxAgeSeconds || process.env.APP_PROXY_MAX_AGE_SECONDS || 300);
+    if (queryParams.timestamp !== undefined && String(queryParams.timestamp).trim() !== '') {
+        const ts = Number(queryParams.timestamp);
+        const nowSec = Math.floor(Date.now() / 1000);
+        if (!Number.isFinite(ts) || ts <= 0 || Math.abs(nowSec - ts) > maxAgeSeconds) {
+            throw new HttpError(403, 'Forbidden: expired Shopify App Proxy timestamp', {
+                code: 'EXPIRED_APP_PROXY_TIMESTAMP'
+            });
+        }
+    } else if (options.requireTimestamp || process.env.REQUIRE_APP_PROXY_TIMESTAMP === '1') {
+        throw new HttpError(403, 'Forbidden: missing Shopify App Proxy timestamp', {
+            code: 'MISSING_APP_PROXY_TIMESTAMP'
+        });
+    }
+
+    if (queryParams.shop && options.authorizedStore) {
+        const allowedSet = buildAllowedHostSet(options.authorizedStore, options.allowedDomains || []);
+        let queryShop = normalizeHostIdentifier(queryParams.shop);
+        if (!queryShop) {
+            try {
+                queryShop = normalizeShopifyDomain(queryParams.shop);
+            } catch {
+                queryShop = '';
+            }
+        }
+        if (!queryShop || (allowedSet.size > 0 && !allowedSet.has(queryShop))) {
+            throw new HttpError(403, 'Forbidden: Shopify App Proxy shop does not match this store_key', {
+                code: 'APP_PROXY_SHOP_MISMATCH'
+            });
+        }
+    }
+
+    const sortedPairs = Object.keys(queryParams)
+        .filter(k => k !== 'signature')
+        .map((k) => {
+            const rawVal = queryParams[k];
+            const val = Array.isArray(rawVal) ? rawVal.join(',') : (rawVal ?? '');
+            return `${k}=${val}`;
+        })
+        .sort()
+        .join('');
+
+    const providedBuf = Buffer.from(signature, 'hex');
+    for (const secret of validSecrets) {
+        const computedBuf = crypto.createHmac('sha256', secret).update(sortedPairs).digest();
+        if (computedBuf.length === providedBuf.length && crypto.timingSafeEqual(computedBuf, providedBuf)) {
+            return true;
+        }
+    }
+
+    throw new HttpError(403, 'Forbidden: invalid Shopify App Proxy HMAC signature', {
+        code: 'INVALID_APP_PROXY_SIGNATURE'
+    });
+}
+
 function getNoteAttribute(order, name) {
     const attrs = Array.isArray(order?.note_attributes) ? order.note_attributes : [];
     const found = attrs.find(a => a && a.name === name);
@@ -358,9 +438,9 @@ async function annotateShopifyOrderBestEffort(merchantConfig, shopifyOrderId, no
 async function handleShopifyOrderWebhook(rawBodyBuffer, headers = {}, query = {}, options = {}) {
     let merchantConfig = { store_key: '', shopify_store: '', shopify_token: '', webhook_secret: '' };
     if (query.store_key) {
-        merchantConfig = resolveMerchantConfig({ storeKey: query.store_key });
+        merchantConfig = resolveMerchantConfig({ storeKey: query.store_key, deferDomainBinding: true });
     } else {
-        merchantConfig = resolveMerchantConfig({ query });
+        merchantConfig = resolveMerchantConfig({ query, deferDomainBinding: true });
     }
 
     const access = await verifyStoreAccess(merchantConfig.shopify_store, merchantConfig.store_key);
@@ -720,7 +800,9 @@ async function syncShopifyOrderWebhook({
 async function verifyAndPrepareStoreEdit({
     existingStore,
     store_name,
+    shopify_domain,
     source_url,
+    allowed_domains,
     shopify_token = '',
     webhook_secret,
     callback_base_url = ''
@@ -736,7 +818,28 @@ async function verifyAndPrepareStoreEdit({
     const nextSecret = (webhook_secret !== undefined && String(webhook_secret).trim() !== '')
         ? String(webhook_secret).trim()
         : (baseConfig.webhook_secret || '');
-    const shopifyDomain = existingStore.shopify_domain || baseConfig.shopify_store;
+
+    let prevShop = existingStore.shopify_domain || baseConfig.shopify_store;
+    try {
+        prevShop = normalizeShopifyDomain(prevShop);
+    } catch {
+        prevShop = String(prevShop || '').trim().toLowerCase();
+    }
+
+    const shopifyDomain = (shopify_domain !== undefined && String(shopify_domain).trim())
+        ? normalizeShopifyDomain(shopify_domain)
+        : prevShop;
+
+    if (!shopifyDomain) {
+        throw new HttpError(400, 'Shopify Store Domain is required.');
+    }
+
+    if (shopifyDomain !== prevShop) {
+        const taken = await isShopifyDomainTakenByOtherStore(shopifyDomain, existingStore.id);
+        if (taken) {
+            throw new HttpError(409, `Another store is already connected with Shopify domain "${shopifyDomain}".`);
+        }
+    }
 
     if (!nextToken || !nextToken.startsWith('shpat_')) {
         throw new HttpError(400, "Invalid Shopify token format. Shopify Admin API access tokens must start with 'shpat_'.");
@@ -755,7 +858,31 @@ async function verifyAndPrepareStoreEdit({
         missingScopes
     } = await inspectShopifyAccessScopes(shopifyDomain, nextToken);
 
-    const canonicalShop = shop.myshopify_domain || shopifyDomain;
+    const canonicalShop = shop.myshopify_domain ? normalizeShopifyDomain(shop.myshopify_domain) : shopifyDomain;
+    const shopChanged = Boolean(canonicalShop && prevShop && canonicalShop !== prevShop);
+    if (shopChanged) {
+        const takenCanonical = await isShopifyDomainTakenByOtherStore(canonicalShop, existingStore.id);
+        if (takenCanonical) {
+            throw new HttpError(409, `Another store is already connected with Shopify domain "${canonicalShop}".`);
+        }
+        // Best-effort cleanup of CartBridge orders/create webhook from the previous store before migrating
+        await removeShopifyWebhooksBestEffort(existingStore.store_key, existingStore.details?.active_config_key || '');
+    }
+
+    const requestedAllowed = allowed_domains !== undefined
+        ? allowed_domains
+        : (existingStore?.details?.allowed_domains || []);
+    const cleanedAllowedList = (Array.isArray(requestedAllowed)
+        ? requestedAllowed
+        : String(requestedAllowed || '').split(/[\s,;]+/))
+        .map(d => String(d || '').trim().toLowerCase())
+        .filter(d => d && (!shopChanged || d !== prevShop));
+
+    const mergedAllowedDomains = normalizeAllowedDomains(
+        [canonicalShop, shop.domain || '', ...cleanedAllowedList],
+        canonicalShop
+    );
+
     const { webhookStatus, webhookAddress } = await syncShopifyOrderWebhook({
         shopify_store: canonicalShop,
         shopify_token: nextToken,
@@ -769,7 +896,8 @@ async function verifyAndPrepareStoreEdit({
         source_url: nextSourceUrl,
         shopify_store: canonicalShop,
         shopify_token: nextToken,
-        webhook_secret: nextSecret
+        webhook_secret: nextSecret,
+        allowed_domains: mergedAllowedDomains
     });
 
     return {
@@ -780,6 +908,7 @@ async function verifyAndPrepareStoreEdit({
         detailsPatch: {
             currency: shop.currency || existingStore.details?.currency || '',
             categories_found: cats.length,
+            allowed_domains: mergedAllowedDomains,
             webhook_status: webhookStatus,
             webhook_address: webhookAddress || existingStore.details?.webhook_address || '',
             granted_scopes: scopes,
@@ -800,6 +929,7 @@ async function verifyMerchantSetupAndGenerateKey({
     source_url,
     shopify_store,
     shopify_token,
+    allowed_domains = [],
     webhook_secret = '',
     callback_base_url = ''
 }) {
@@ -807,10 +937,11 @@ async function verifyMerchantSetupAndGenerateKey({
         source_url,
         shopify_store,
         shopify_token,
+        allowed_domains,
         webhook_secret
     });
 
-    const config = resolveMerchantConfig({ storeKey: cleanStoreKey });
+    const config = resolveMerchantConfig({ storeKey: cleanStoreKey, deferDomainBinding: true });
 
     // 1. Verify source store
     const cats = await getCategories(config.source_url);
@@ -836,12 +967,17 @@ async function verifyMerchantSetupAndGenerateKey({
     } = await inspectShopifyAccessScopes(config.shopify_store, config.shopify_token);
 
     const canonicalShop = shop.myshopify_domain || config.shopify_store;
-    const finalStoreKey = (canonicalShop !== config.shopify_store)
+    const mergedAllowedDomains = normalizeAllowedDomains(
+        [canonicalShop, shop.domain || '', ...(config.allowed_domains || [])],
+        canonicalShop
+    );
+    const finalStoreKey = (canonicalShop !== config.shopify_store || mergedAllowedDomains.length > 1)
         ? createStoreKey({
             source_url: config.source_url,
             shopify_store: canonicalShop,
             shopify_token: config.shopify_token,
-            webhook_secret: config.webhook_secret
+            webhook_secret: config.webhook_secret,
+            allowed_domains: mergedAllowedDomains
         })
         : cleanStoreKey;
 
@@ -861,7 +997,8 @@ async function verifyMerchantSetupAndGenerateKey({
         source_store: config.source_url,
         categories_found: cats.length,
         shopify_shop_name: shop.name || config.shopify_store,
-        shopify_domain: shop.myshopify_domain || config.shopify_store,
+        shopify_domain: canonicalShop,
+        allowed_domains: mergedAllowedDomains,
         shopify_currency: shop.currency || '',
         granted_scopes: scopes,
         ready_for_checkout: readyForCheckout,
@@ -910,6 +1047,7 @@ module.exports = {
     inspectShopifyAccessScopes,
     createShopifyDraftCheckout,
     verifyShopifyWebhookHmac,
+    verifyShopifyAppProxyHmac,
     handleShopifyOrderWebhook,
     verifyMerchantSetupAndGenerateKey,
     verifyAndPrepareStoreEdit,

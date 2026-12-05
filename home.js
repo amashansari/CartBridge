@@ -3,7 +3,7 @@
  * Aggregates banners, categories, and trending products for any store URL.
  */
 
-const { dynamicApiRequest, CDN } = require('./client');
+const { dynamicApiRequest, buildUpstreamError, CDN } = require('./client');
 const { getCategories } = require('./categories');
 
 function normalizeSort(sort) {
@@ -50,7 +50,10 @@ function normalizeProduct(raw) {
 
 async function getBanners(storeUrl) {
     if (!storeUrl) throw new Error('Source store URL is required');
-    const res = await dynamicApiRequest(storeUrl, 'home/slider', {}, true);
+    const res = await dynamicApiRequest(storeUrl, 'home/slider', {}, true, { retryable: true });
+    if (res.error || res.isTransientError || res.status >= 400) {
+        throw buildUpstreamError(res, 'Failed to fetch banners');
+    }
     const rawSliders = res.data?.data?.web_slider || [];
 
     return rawSliders.map(s => ({
@@ -62,7 +65,10 @@ async function getBanners(storeUrl) {
 
 async function getStoreInfo(storeUrl) {
     if (!storeUrl) throw new Error('Source store URL is required');
-    const res = await dynamicApiRequest(storeUrl, 'home/site-info', {}, true);
+    const res = await dynamicApiRequest(storeUrl, 'home/site-info', {}, true, { retryable: true });
+    if (res.error || res.isTransientError || res.status >= 400) {
+        throw buildUpstreamError(res, 'Failed to fetch store info');
+    }
     const vendor = res.data?.data?.vendor || {};
 
     return {
@@ -74,12 +80,16 @@ async function getStoreInfo(storeUrl) {
 
 async function getFeaturedProducts(storeUrl, limit = 8) {
     if (!storeUrl) throw new Error('Source store URL is required');
+    const clampedLimit = Math.min(24, Math.max(1, parseInt(limit, 10) || 8));
     const res = await dynamicApiRequest(storeUrl, 'category-products', {
         page: 1,
-        per_page: limit,
+        per_page: clampedLimit,
         pinStatus: 1,
         with_count: 0
-    }, true);
+    }, true, { retryable: true });
+    if (res.error || res.isTransientError || res.status >= 400) {
+        throw buildUpstreamError(res, 'Failed to fetch featured products');
+    }
 
     const rawList = res.data?.data || [];
     return rawList.map(normalizeProduct);
@@ -87,12 +97,16 @@ async function getFeaturedProducts(storeUrl, limit = 8) {
 
 async function getNewArrivals(storeUrl, limit = 8) {
     if (!storeUrl) throw new Error('Source store URL is required');
+    const clampedLimit = Math.min(24, Math.max(1, parseInt(limit, 10) || 8));
     const res = await dynamicApiRequest(storeUrl, 'category-products', {
         page: 1,
-        per_page: limit,
+        per_page: clampedLimit,
         orderBy: 'new',
         with_count: 0
-    }, true);
+    }, true, { retryable: true });
+    if (res.error || res.isTransientError || res.status >= 400) {
+        throw buildUpstreamError(res, 'Failed to fetch new arrivals');
+    }
 
     const rawList = res.data?.data || [];
     return rawList.map(normalizeProduct);

@@ -3,7 +3,7 @@
  * Fetches products for a category for any store URL.
  */
 
-const { dynamicApiRequest } = require('./client');
+const { dynamicApiRequest, buildUpstreamError } = require('./client');
 const { getCategories } = require('./categories');
 const { normalizeProduct, normalizeSort } = require('./home');
 
@@ -33,7 +33,7 @@ async function getProductsByCategory(storeUrl, categorySlugOrId, options = {}) {
         throw new Error('Source store URL is required');
     }
     const page = Math.max(1, parseInt(options.page, 10) || 1);
-    const limit = Math.min(100, Math.max(1, parseInt(options.limit || options.per_page, 10) || 20));
+    const limit = Math.min(24, Math.max(1, parseInt(options.limit || options.per_page, 10) || 20));
     const sort = normalizeSort(options.sort || options.orderby);
 
     const allCategories = await getCachedCategories(storeUrl);
@@ -50,7 +50,9 @@ async function getProductsByCategory(storeUrl, categorySlugOrId, options = {}) {
     }
 
     if (!matchedCategory) {
-        throw new Error(`Category not found for identifier: "${categorySlugOrId}" in store ${storeUrl}`);
+        const err = new Error(`Category not found for identifier: "${categorySlugOrId}"`);
+        err.statusCode = 404;
+        throw err;
     }
 
     const payload = {
@@ -78,18 +80,16 @@ async function getProductsByCategory(storeUrl, categorySlugOrId, options = {}) {
         if (sizes.length > 0) payload.size_id = sizes;
     }
 
-    const response = await dynamicApiRequest(storeUrl, 'category-products', payload, true);
+    const response = await dynamicApiRequest(storeUrl, 'category-products', payload, true, { retryable: true });
 
-    if (!response.data || response.status >= 400 || response.data?.status === false || response.error) {
-        const msg = response.data?.message || response.error || `Failed to fetch category products (HTTP ${response.status})`;
-        throw new Error(msg);
+    if (response.error || response.isTransientError || response.status >= 400 || !response.data || response.data?.status === false) {
+        throw buildUpstreamError(response, 'Failed to fetch category products');
     }
 
     const rawList = response.data.data || [];
     const products = rawList.map(normalizeProduct);
 
     return {
-        store_url: storeUrl,
         category: {
             id: matchedCategory.id,
             name: matchedCategory.name,

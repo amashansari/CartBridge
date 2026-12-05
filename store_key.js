@@ -193,6 +193,42 @@ function normalizeShopifyDomain(input) {
     return raw;
 }
 
+function normalizeHostIdentifier(input) {
+    if (!input || !String(input).trim()) return '';
+    let raw = String(input).trim().toLowerCase();
+    if (raw === 'null') return '';
+    if (raw.includes('://')) {
+        try {
+            const u = new URL(raw);
+            if (!['https:', 'http:'].includes(u.protocol)) return '';
+            raw = u.hostname.toLowerCase();
+        } catch {
+            return '';
+        }
+    } else {
+        raw = raw.split('/')[0].split('?')[0].split(':')[0].trim();
+    }
+    raw = raw.replace(/\.+$/, '');
+    if (!raw || !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$/.test(raw)) {
+        return '';
+    }
+    return raw;
+}
+
+function normalizeAllowedDomains(input, primaryShopifyDomain = '') {
+    const rawList = Array.isArray(input)
+        ? input
+        : String(input || '').split(/[\s,;]+/);
+    const set = new Set();
+    const primaryHost = normalizeHostIdentifier(primaryShopifyDomain);
+    if (primaryHost) set.add(primaryHost);
+    for (const item of rawList) {
+        const clean = normalizeHostIdentifier(item);
+        if (clean) set.add(clean);
+    }
+    return Array.from(set);
+}
+
 /**
  * Creates a stateless encrypted store_key (`cb_key_v1_...`) safe to embed in Shopify Theme settings.
  */
@@ -201,6 +237,7 @@ function createStoreKey(config) {
     const cleanShop = normalizeShopifyDomain(config.shopify_store);
     const cleanToken = String(config.shopify_token || '').trim();
     const cleanWebhookSecret = String(config.webhook_secret || '').trim();
+    const allowedDomains = normalizeAllowedDomains(config.allowed_domains || [], cleanShop);
 
     if (!cleanSource || !cleanShop || !cleanToken) {
         throw new HttpError(400, 'source_url, shopify_store, and shopify_token are all required');
@@ -215,6 +252,10 @@ function createStoreKey(config) {
     if (cleanWebhookSecret) {
         payload.w = cleanWebhookSecret;
     }
+    const extraDomains = allowedDomains.filter(d => d !== cleanShop);
+    if (extraDomains.length > 0) {
+        payload.a = extraDomains;
+    }
 
     const json = JSON.stringify(payload);
     const key = getMasterKeyBuffer();
@@ -228,7 +269,7 @@ function createStoreKey(config) {
 }
 
 /**
- * Decodes a `cb_key_v1_...` token into { source_url, shopify_store, shopify_token, webhook_secret }.
+ * Decodes a `cb_key_v1_...` token into { source_url, shopify_store, shopify_token, webhook_secret, allowed_domains }.
  */
 function decodeStoreKey(storeKey) {
     const parsed = unsealToken(storeKey, KEY_PREFIX, 'store_key');
@@ -239,7 +280,8 @@ function decodeStoreKey(storeKey) {
         source_url: parsed.s,
         shopify_store: parsed.d,
         shopify_token: parsed.t,
-        webhook_secret: parsed.w || ''
+        webhook_secret: parsed.w || '',
+        allowed_domains: normalizeAllowedDomains(parsed.a || [], parsed.d)
     };
 }
 
@@ -249,10 +291,99 @@ function isShopifyPreviewOrEditorHost(hostname) {
     return h === 'admin.shopify.com' || h === 'shopifypreview.com' || h.endsWith('.shopifypreview.com');
 }
 
+function buildAllowedHostSet(authorizedStore, allowedDomains = []) {
+    const allowedSet = new Set();
+    if (authorizedStore) {
+        try {
+            const cleanAuth = normalizeShopifyDomain(authorizedStore);
+            if (cleanAuth) allowedSet.add(cleanAuth);
+        } catch {
+            const host = normalizeHostIdentifier(authorizedStore);
+            if (host) allowedSet.add(host);
+        }
+    }
+    for (const d of normalizeAllowedDomains(allowedDomains)) {
+        allowedSet.add(d);
+    }
+    return allowedSet;
+}
+
+/**
+ * Enforces strict Origin, Referer, and Shopify domain binding against a store's registered domains.
+ * Prevents suffix-based bypasses (`evil-brand.com`) and rejects unregistered origins with 403 Forbidden.
+ */
+function verifyDomainBinding({
+    headers = {},
+    query = {},
+    body = {},
+    callingDomain = '',
+    authorizedStore = '',
+    allowedDomains = [],
+    requireOrigin = false,
+    hasValidProxyHmac = false
+} = {}) {
+    const allowedSet = buildAllowedHostSet(authorizedStore, allowedDomains);
+    if (allowedSet.size === 0) return;
+
+    const extractHeaderHost = (headerVal) => {
+        if (headerVal === undefined || headerVal === null) return '';
+        const raw = String(headerVal).trim();
+        if (!raw || raw.toLowerCase() === 'null') return '__INVALID__';
+        try {
+            const u = new URL(raw);
+            if (!['https:', 'http:'].includes(u.protocol)) return '__INVALID__';
+            return normalizeHostIdentifier(u.hostname) || '__INVALID__';
+        } catch {
+            return '__INVALID__';
+        }
+    };
+
+    const checkHost = (host, label) => {
+        if (host === '__INVALID__') {
+            throw new HttpError(403, `Forbidden: invalid ${label} domain for this store_key`, {
+                code: 'UNREGISTERED_ORIGIN'
+            });
+        }
+        if (!host) return;
+        if (isShopifyPreviewOrEditorHost(host)) return;
+        if (allowedSet.has(host)) return;
+        throw new HttpError(403, 'Forbidden: store_key is not authorized for this domain', {
+            code: 'INVALID_TOKEN_DOMAIN',
+            calling_store: host
+        });
+    };
+
+    if (headers.origin !== undefined) {
+        checkHost(extractHeaderHost(headers.origin), 'Origin');
+    }
+    if (headers.referer !== undefined) {
+        checkHost(extractHeaderHost(headers.referer), 'Referer');
+    }
+
+    const explicitDomain = callingDomain || headers['x-shopify-domain'] || headers['x-shopify-shop-domain'] || query.shop || body.shop || '';
+    if (explicitDomain) {
+        let normalized = normalizeHostIdentifier(explicitDomain);
+        if (!normalized) {
+            try {
+                normalized = normalizeShopifyDomain(explicitDomain);
+            } catch {
+                normalized = '__INVALID__';
+            }
+        }
+        checkHost(normalized || '__INVALID__', 'Shop');
+    }
+
+    if (requireOrigin && headers.origin === undefined && headers.referer === undefined && !hasValidProxyHmac && !explicitDomain) {
+        throw new HttpError(403, 'Forbidden: Origin or Referer header is required for storefront key requests', {
+            code: 'MISSING_ORIGIN'
+        });
+    }
+}
+
 /**
  * Extracts store_key from query, headers, or body, falling back to server env vars when absent.
  */
-function resolveMerchantConfig({ storeKey = '', sourceUrl = '', query = {}, headers = {}, body = {}, callingDomain = '' } = {}) {
+function resolveMerchantConfig({ storeKey = '', sourceUrl = '', query = {}, headers = {}, body = {}, callingDomain = '', deferDomainBinding = false } = {}) {
     const rawKey = String(
         storeKey || body.store_key || query.store_key || headers['x-cb-store-key'] || ''
     ).trim();
@@ -260,37 +391,16 @@ function resolveMerchantConfig({ storeKey = '', sourceUrl = '', query = {}, head
     if (rawKey) {
         const decoded = decodeStoreKey(rawKey);
 
-        // Verify that the calling store matches the authorized shopify_store in this key
-        let candidate = callingDomain || headers['x-shopify-domain'] || headers['x-shopify-shop-domain'] || query.shop || body.shop || '';
-
-        if (!candidate && (headers['origin'] || headers['referer'])) {
-            try {
-                const u = new URL(headers['origin'] || headers['referer']);
-                candidate = u.hostname;
-            } catch {}
-        }
-
-        if (candidate && decoded.shopify_store) {
-            let cleanCandidate = '';
-            try {
-                cleanCandidate = normalizeShopifyDomain(candidate);
-            } catch {
-                cleanCandidate = String(candidate).replace(/^https?:\/\//, '').split('/')[0].split(':')[0].trim().toLowerCase();
-            }
-
-            const cleanAuth = normalizeShopifyDomain(decoded.shopify_store);
-            // Allow Shopify Theme Preview (*.shopifypreview.com) & Theme Editor (admin.shopify.com)
-            if (cleanCandidate && cleanAuth && !isShopifyPreviewOrEditorHost(cleanCandidate)) {
-                const candHandle = cleanCandidate.replace(/\.myshopify\.com$/, '');
-                const authHandle = cleanAuth.replace(/\.myshopify\.com$/, '');
-                if (cleanCandidate !== cleanAuth && candHandle !== authHandle) {
-                    throw new HttpError(
-                        403,
-                        'You are using someone else token',
-                        { code: 'INVALID_TOKEN_DOMAIN', authorized_store: cleanAuth, calling_store: cleanCandidate }
-                    );
-                }
-            }
+        if (!deferDomainBinding) {
+            verifyDomainBinding({
+                headers,
+                query,
+                body,
+                callingDomain,
+                authorizedStore: decoded.shopify_store,
+                allowedDomains: decoded.allowed_domains || [],
+                requireOrigin: process.env.REQUIRE_ORIGIN_FOR_STORE_KEY === '1'
+            });
         }
 
         return {
@@ -429,27 +539,56 @@ function extractRawSessionToken(req, body = {}, query = {}) {
  */
 function applyMerchantAccessOverrides(merchant, access = {}) {
     if (!merchant || !access) return merchant;
+
     if (access.active_config_key) {
         try {
             const override = decodeStoreKey(access.active_config_key);
+            const nextShop = override.shopify_store || access.db_shopify_domain || merchant.shopify_store;
+            const shopChanged = Boolean(nextShop && merchant.shopify_store && nextShop !== merchant.shopify_store);
+            const rawAllowed = [
+                ...(shopChanged ? [] : (merchant.allowed_domains || [])),
+                ...(access.allowed_domains || []),
+                ...(override.allowed_domains || [])
+            ];
+            const overrideAllowed = normalizeAllowedDomains(rawAllowed, nextShop);
             return {
                 ...merchant,
                 source_url: override.source_url || merchant.source_url,
-                shopify_store: override.shopify_store || merchant.shopify_store,
+                shopify_store: nextShop,
                 shopify_token: override.shopify_token || merchant.shopify_token,
-                webhook_secret: override.webhook_secret !== undefined ? override.webhook_secret : merchant.webhook_secret
+                webhook_secret: override.webhook_secret !== undefined ? override.webhook_secret : merchant.webhook_secret,
+                allowed_domains: overrideAllowed,
+                require_app_proxy_hmac: Boolean(access.require_app_proxy_hmac)
             };
         } catch {
-            // Fall through to db_source_url if sealed override cannot decode
+            // Fall through to db fields if sealed override cannot decode
         }
     }
-    if (access.db_source_url) {
+
+    const nextShop = access.db_shopify_domain || merchant.shopify_store;
+    const shopChanged = Boolean(nextShop && merchant.shopify_store && nextShop !== merchant.shopify_store);
+    const mergedAllowed = normalizeAllowedDomains(
+        [
+            ...(shopChanged ? [] : (merchant.allowed_domains || [])),
+            ...(access.allowed_domains || [])
+        ],
+        nextShop
+    );
+
+    if (access.db_source_url || shopChanged) {
         return {
             ...merchant,
-            source_url: normalizeUrl(access.db_source_url)
+            ...(access.db_source_url ? { source_url: normalizeUrl(access.db_source_url) } : {}),
+            shopify_store: nextShop,
+            allowed_domains: mergedAllowed,
+            require_app_proxy_hmac: Boolean(access.require_app_proxy_hmac)
         };
     }
-    return merchant;
+    return {
+        ...merchant,
+        allowed_domains: mergedAllowed,
+        require_app_proxy_hmac: Boolean(access.require_app_proxy_hmac)
+    };
 }
 
 module.exports = {
@@ -459,8 +598,14 @@ module.exports = {
     SHIPPING_PREFIX,
     isMasterKeyConfigured,
     getMasterKeyBuffer,
+    isDisallowedHost,
     normalizeUrl,
+    normalizeHostIdentifier,
+    normalizeAllowedDomains,
     normalizeShopifyDomain,
+    isShopifyPreviewOrEditorHost,
+    buildAllowedHostSet,
+    verifyDomainBinding,
     createStoreKey,
     decodeStoreKey,
     resolveMerchantConfig,

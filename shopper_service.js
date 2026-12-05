@@ -166,6 +166,10 @@ async function sourceAuthenticatedCall(session, endpoint, payload = {}) {
         }
     }
 
+    if (res.isTransientError || res.status >= 500 || res.status === 429) {
+        throw new HttpError(503, res.error || 'Upstream service temporarily unavailable. Please try again shortly.');
+    }
+
     const sealedSession = createSessionToken(nextSession);
     return {
         status: res.status,
