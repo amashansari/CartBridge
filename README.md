@@ -64,6 +64,7 @@ Merchants do **not** import or store supplier products inside Shopify's Products
 
 ---
 
+
 ## Hybrid Option A (Direct Browser Browsing + CartBridge Control Plane)
 
 Include `<script src="server url/cb-storefront.js"></script>` in your Shopify theme:
