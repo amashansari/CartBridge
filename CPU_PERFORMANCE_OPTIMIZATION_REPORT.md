@@ -64,6 +64,7 @@
    - Changed `/api/storefront/bootstrap` `direct_mode.enabled` to **opt-in** (`ENABLE_DIRECT_BOOTSTRAP === '1' && HIDE_SOURCE_DOMAINS !== '1'`), defaulting `false` so browsers do not send cross-origin requests directly to `panoryq.cartpe.in` (which emits invalid duplicate `Access-Control-Allow-Origin` headers).
    - Hardened `storefront_direct.js` to honor `direct_mode.enabled === false` immediately, persist disable flags in `sessionStorage` (`DIRECT_DISABLE_TTL_MS = 15m`), add `AbortController` `timedFetch`, and coalesce `homeInFlight`/`productInFlight`.
 5. **Shopper, DB, Media & Shopify Optimizations (`shopper_service.js`, `db.js`, `media_proxy.js`, `shopify_bridge.js`):**
+   - Updated `buildSessionContext()` in `shopper_service.js` so stale `cb_sess_v1_*` tokens whose sealed `storeUrl` mismatches the merchant's active `source_url` (e.g., mobile sessions carrying an outdated `luxelink.store` URL when active store is `panoryq.cartpe.in`) are discarded safely rather than sending requests to defunct origins (`EPROTO`).
    - Added `pincodeCache` (24h, max 1000) + keep-alive `postalHttpsAgent`; safe retries on `getCart`/`updateCartQty`/`removeCartItem`/`getSavedAddress`/`getPastOrders`/`lookupPincode`/`auth/regenerate-token`; removed redundant trailing `getCart()` in `ensureSourceCartItems()`.
    - Added `supabaseHttpsAgent` (`keepAlive: true`), parallel `Promise.all` revocation + store check with `verifyAccessInFlight` / `registeredHostsInFlight` / `publicServerUrlInFlight`, and `getStatusCacheEpoch()` in `db.js`.
    - Added chunked `<= 512 KB` buffering + `inFlightMediaLoads` coalescing + client-abort stream destroy + `'://'` regex skip + cached HMAC key in `media_proxy.js`.
@@ -71,11 +72,20 @@
 
 ### Frontend (`C:\Cartbridge\Frontend-base`)
 
+- `next.config.ts`: added `images: { unoptimized: true }` to eliminate Next.js `/_next/image` internal proxy hops & sharp re-encoding over already compressed WebP assets (`17–54 KB`).
+- `src/sdk/cartbridge/media.ts`, `src/components/product/ProductGallery.tsx`, `src/components/cart/CartItemRow.tsx`: added `toThumbnailMediaUrl()` downshifting Cartpe `gallery_lg` (`54,116 B`) to `gallery_sm` (`17,250 B`, `-68%`) for `80px` PDP thumbnails & cart thumbnails with `loading="lazy"` + `decoding="async"`, and kept `priority` + `fetchPriority="high"` for the hero PDP image.
 - `src/sdk/cartbridge/proxy-handler.ts`: bounded anonymous catalog BFF cache + `bffInFlightGets` coalescing, `25_000 ms` upstream timeout, 1 retry on transient `GET` `502`/`503`/`504`.
-- `src/data/http/index.ts`: `45s` `memorySlugToProduct` cache + `inFlightSlugLoads`, captured `size_id` in `memoryVariantSizeIds`, per-key sequential `enqueueKeyedCartOp` + `180 ms` stepper debounce eliminating qty race conditions.
-- `src/stores/useCartStore.ts` & `src/components/checkout/CheckoutPageView.tsx`: parallelized `init()` hydration and checkout `Promise.all([validateStock(), cartbridge.getMe()])`.
-- `src/sdk/cartbridge/react.tsx`: immediate local state clear on `logout()` without blocking on `refetch()`.
-- Verified via `npx.cmd tsc --noEmit` (0 errors) and `npm.cmd run build` (exit 0, all 19 routes built cleanly).
+- `src/data/http/index.ts`: `45s` `memorySlugToProduct` cache + `inFlightSlugLoads`, SSR `{ next: { revalidate: 30 } }` on server `getProduct()`, shared `getCachedPageOneProducts()` (`30s` + in-flight coalescing eliminating repeated `/api/products` calls from `getRelatedProducts`/`getProductById`), captured `size_id` in `memoryVariantSizeIds`, per-key sequential `enqueueKeyedCartOp` + `180 ms` stepper debounce eliminating qty race conditions.
+- `src/stores/useCartStore.ts`, `src/components/cart/CartDrawer.tsx`, `src/components/checkout/CheckoutPageView.tsx` & `AddressFields.tsx`: parallelized `init()` hydration, prefetched `/checkout` when Cart Drawer opens with items, pre-warmed cart item stock details + saved shopper address (`getMe()` -> `AddressFields`) on checkout mount, and parallelized `Promise.all([validateStock(), cartbridge.getMe()])`.
+- `src/app/products/[handle]/page.tsx` & `src/components/home/ProductCard.tsx`: deduplicated SSR `generateMetadata`/`ProductPage` via React `cache()` and added hover/focus PDP prefetching (`getProductByHandle`).
+- `src/sdk/cartbridge/react.tsx`: eliminated blocking `await refetch()` after `verifyOtp()` (updates user state immediately via `setData` and refreshes address asynchronously) and immediate local state clear on `logout()`.
+
+### Shopify Horizon Theme (`cartbridge-catalog.liquid`, `cartbridge-controller.liquid`, `lx-api-featured-list.liquid`)
+
+- **Checkout Auth Continuation:** Fixed `authVerifyBtn` handler in both `cartbridge-catalog.liquid` and `cartbridge-controller.liquid` so when a logged-out user clicks `Proceed to Checkout (COD)`, verifies OTP, and already has or auto-loads a saved shipping address (`loadSavedProfile()`), checkout (`handleCheckout()` -> `/api/checkout/shopify-draft`) resumes and redirects automatically without requiring a second click.
+- **OTP & Boot Waterfall Elimination:** Stopped `saveAuthSession()` from triggering redundant `GET /api/auth/me` calls on every API response carrying `session_token`, added Enter-key submit & OTP input auto-focus, and skipped guest `GET /api/cart` + `GET /api/auth/me` on boot when no `sessionToken` exists.
+- **Cart Add / `+/-` Qty / Remove & Crash Fix:** Fixed infinite recursion bug in `updateLxHeaderCartCount()`, added `applyCartResponse(res.data)` so `/api/cart/add`, `/api/cart/update`, and `/api/cart/remove` render directly from the mutation payload (eliminating follow-up `GET /api/cart` round-trips), and added `0 ms` optimistic UI updates + `180 ms` per-item debouncing on `+/-` quantity steppers.
+- **Categories, Latest Drops, `/collections/all`, PDP Sizes & Images:** Added client-side in-memory + `sessionStorage` caching (5 min categories/banners, 45–60s products/PDP) and `apiGetInFlight` coalescing, cached `lx-api-featured-list.liquid` (`60s`), deduplicated category pills, added `pointerenter`/`touchstart` product detail prefetching (`prefetchProduct`), added `toThumbImg()` (`gallery_lg` -> `gallery_sm`, `-68%`) + `loading="lazy" decoding="async"` on modal thumbnails, and direct `setModalImage()` with `fetchpriority="high"`.
 
 ---
 
@@ -109,7 +119,9 @@
 |---|---|---|
 | Live Voroa Container CPU % / RAM / Cgroup Throttling | ~`89%` reported in Voroa dashboard *(not directly queried via host API)* | **Not measurable until local changes are deployed to Onvora** (runtime telemetry now available post-deploy at `GET /api/admin/diagnostics`) |
 | Live `GET /health` TTFB | `14,515 ms` spike (`1,068–1,357 ms` warm; `15s` IPv4 `socket hang up`) | **Pending production deployment** (local fast-path measured `0.52 ms` avg) |
-| Live `GET /api/categories` (`cfOrigin`) & `GET /api/auth/me` | `5,496 ms` `cfOrigin` (`525 ms` warm); `1,434 ms` guest `/api/auth/me` | **Pending production deployment** (`Frontend-base` build verified `exit 0`; backend verified in full regression suite `exit 0`) |
+| Live `GET /api/categories` (`cfOrigin`) & `GET /api/auth/me` | `5,496 ms` `cfOrigin` (`525 ms` warm); `1,434 ms` guest `/api/auth/me` | Deployed backend measured **`917.6 ms`** `/api/categories`, **`862.8 ms`** `/api/auth/me` inside 6-req concurrent burst (`3.97s` burst wall) |
+| Live Product API (`arma-exchange-...`) Postman vs Concurrent Storefront | Postman: **`1.67s`** (`2.36s` cold / `1.06s` warm direct); Contended App: **`15.26s`** (pre-fix theme/SSR waterfall) | Direct warm `/api/product/...`: **`381.2 ms`** during 6-req concurrent burst (`1,272 B` gzip); Next.js SSR 30s revalidate + React `cache()` + Shopify `sessionStorage`/prefetch applied (pending storefront deploy) |
+| Live Product Gallery Image (`1e7c8b3b...webp`) | `gallery_lg`: **`54,116 B`** (`3,324 ms` cold, `405.7 ms` warm; 9 thumbnails eager + `/_next/image` hop) | `gallery_sm` thumbnails: **`17,250 B`** (`-68%` bytes, `lazy`/`async`), `/_next/image` hop removed (`unoptimized: true`), `cf-cache-status` remains `DYNAMIC` |
 | Browser CORS on `test-store-qtugcpim.myshopify.com` | **Blocked** (`panoryq.cartpe.in` returned dual `Access-Control-Allow-Origin: https://test-store-qtugcpim.myshopify.com, *`) | **Fixed by config + code:** `/api/storefront/bootstrap` defaults `direct_mode.enabled: false`; `storefront_direct.js` fallback & `sessionStorage` circuit breaker verified `exit 0` |
 
 ---
