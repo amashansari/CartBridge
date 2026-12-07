@@ -9,6 +9,13 @@
 
 const crypto = require('crypto');
 const https = require('https');
+
+const shopifyHttpsAgent = new https.Agent({
+    keepAlive: true,
+    keepAliveMsecs: 15000,
+    maxSockets: 32,
+    maxFreeSockets: 8
+});
 const {
     HttpError,
     createStoreKey,
@@ -16,6 +23,7 @@ const {
     resolveMerchantConfig,
     applyMerchantAccessOverrides,
     normalizeUrl,
+    normalizePublicServerUrl,
     normalizeHostIdentifier,
     normalizeAllowedDomains,
     normalizeShopifyDomain,
@@ -33,6 +41,7 @@ const {
     normalizeShippingAddress,
     placeSourceOrder
 } = require('./shopper_service');
+const { recordOutboundMetric } = require('./perf_monitor');
 
 const SHOPIFY_API_VERSION = process.env.SHOPIFY_API_VERSION || '2024-01';
 
@@ -61,6 +70,7 @@ async function checkShopifyOrderAlreadyPlaced(merchantConfig, shopifyOrderId) {
     if (!merchantConfig?.shopify_store || !merchantConfig?.shopify_token || !shopifyOrderId) {
         return false;
     }
+    let timer;
     try {
         const res = await Promise.race([
             shopifyAdminRequest(
@@ -69,7 +79,9 @@ async function checkShopifyOrderAlreadyPlaced(merchantConfig, shopifyOrderId) {
                 'GET',
                 `orders/${shopifyOrderId}.json?fields=id,tags,note`
             ),
-            new Promise((resolve) => setTimeout(() => resolve(null), 1200))
+            new Promise((resolve) => {
+                timer = setTimeout(() => resolve(null), 1200);
+            })
         ]);
         const ord = res?.data?.order;
         if (!ord) return false;
@@ -82,27 +94,13 @@ async function checkShopifyOrderAlreadyPlaced(merchantConfig, shopifyOrderId) {
         );
     } catch {
         return false;
+    } finally {
+        clearTimeout(timer);
     }
 }
 
-/**
- * Executes a Shopify Admin REST API request.
- */
-function shopifyAdminRequest(shopDomain, accessToken, method, endpoint, body = null) {
-    if (!shopDomain || !accessToken) {
-        throw new HttpError(
-            400,
-            'Shopify credentials missing. Configure store_key in Shopify Theme settings (via /setup) or set SHOPIFY_STORE_DOMAIN and SHOPIFY_ADMIN_TOKEN.'
-        );
-    }
-
-    const cleanEndpoint = endpoint.replace(/^\/+/, '');
-    const apiPath = cleanEndpoint.startsWith('oauth/')
-        ? `/admin/${cleanEndpoint}`
-        : `/admin/api/${SHOPIFY_API_VERSION}/${cleanEndpoint}`;
-
+function executeShopifyAdminAttempt(shopDomain, accessToken, method, apiPath, bodyStr) {
     return new Promise((resolve, reject) => {
-        const bodyStr = body ? JSON.stringify(body) : null;
         const headers = {
             'Accept': 'application/json',
             'X-Shopify-Access-Token': accessToken
@@ -112,17 +110,28 @@ function shopifyAdminRequest(shopDomain, accessToken, method, endpoint, body = n
             headers['Content-Length'] = Buffer.byteLength(bodyStr);
         }
 
+        const startMs = Date.now();
         const req = https.request({
             hostname: shopDomain,
             port: 443,
             path: apiPath,
             method,
             headers,
+            agent: shopifyHttpsAgent,
             timeout: 15000
         }, (res) => {
             let resBody = '';
             res.on('data', chunk => resBody += chunk);
             res.on('end', () => {
+                const dur = Date.now() - startMs;
+                const isRateLimited = res.statusCode === 429;
+                const isErr = res.statusCode >= 400;
+                recordOutboundMetric('shopify', {
+                    durationMs: dur,
+                    error: isErr,
+                    rateLimited: isRateLimited
+                });
+
                 let parsed;
                 try {
                     parsed = resBody ? JSON.parse(resBody) : {};
@@ -145,15 +154,64 @@ function shopifyAdminRequest(shopDomain, accessToken, method, endpoint, body = n
                     ));
                 }
 
-                reject(new HttpError(res.statusCode || 502, `Shopify API (${res.statusCode}): ${shopifyErr}`));
+                const httpErr = new HttpError(res.statusCode || 502, `Shopify API (${res.statusCode}): ${shopifyErr}`);
+                httpErr.retryAfterHeader = res.headers['retry-after'] || '';
+                reject(httpErr);
             });
         });
 
-        req.on('timeout', () => req.destroy(new Error('Shopify API request timed out')));
-        req.on('error', (err) => reject(new HttpError(502, `Shopify network error: ${err.message}`)));
+        req.on('timeout', () => {
+            recordOutboundMetric('shopify', { durationMs: Date.now() - startMs, error: true, timeout: true });
+            const err = new Error('Shopify API request timed out');
+            err.isTimeout = true;
+            req.destroy(err);
+        });
+        req.on('error', (err) => {
+            if (!err.isTimeout) {
+                recordOutboundMetric('shopify', { durationMs: Date.now() - startMs, error: true });
+            }
+            reject(new HttpError(502, `Shopify network error: ${err.message}`, { network: true }));
+        });
         if (bodyStr) req.write(bodyStr);
         req.end();
     });
+}
+
+/**
+ * Executes a Shopify Admin REST API request with bounded retry on idempotent GET 429/5xx rate limits.
+ */
+async function shopifyAdminRequest(shopDomain, accessToken, method, endpoint, body = null) {
+    if (!shopDomain || !accessToken) {
+        throw new HttpError(
+            400,
+            'Shopify credentials missing. Configure store_key in Shopify Theme settings (via /setup) or set SHOPIFY_STORE_DOMAIN and SHOPIFY_ADMIN_TOKEN.'
+        );
+    }
+
+    const cleanEndpoint = endpoint.replace(/^\/+/, '');
+    const apiPath = cleanEndpoint.startsWith('oauth/')
+        ? `/admin/${cleanEndpoint}`
+        : `/admin/api/${SHOPIFY_API_VERSION}/${cleanEndpoint}`;
+    const bodyStr = body ? JSON.stringify(body) : null;
+    const upperMethod = String(method || 'GET').toUpperCase();
+    const maxAttempts = upperMethod === 'GET' ? 2 : 1;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+            return await executeShopifyAdminAttempt(shopDomain, accessToken, upperMethod, apiPath, bodyStr);
+        } catch (err) {
+            const retryableStatus = err.statusCode === 429 || err.statusCode === 502 || err.statusCode === 503;
+            if (attempt >= maxAttempts || !retryableStatus) {
+                throw err;
+            }
+            recordOutboundMetric('shopify', { retry: true });
+            const rawRetry = Number(err.retryAfterHeader);
+            const waitMs = (err.statusCode === 429 && Number.isFinite(rawRetry) && rawRetry > 0)
+                ? Math.min(2500, Math.round(rawRetry * 1000))
+                : 350;
+            await new Promise(r => setTimeout(r, waitMs));
+        }
+    }
 }
 
 /**
@@ -170,7 +228,11 @@ async function createShopifyDraftCheckout(merchantConfig, session, options = {})
         throw new HttpError(501, 'Prepaid Shopify checkout is scheduled for Phase 2. Please use COD.');
     }
 
-    const cartResult = await getCart(session);
+    // Fetch live source cart and saved delivery profile in parallel to minimize checkout wait
+    const [cartResult, savedProfile] = await Promise.all([
+        getCart(session),
+        getSavedAddress(session).catch(() => null)
+    ]);
     const items = cartResult.cart.items || [];
     if (items.length === 0) {
         throw new HttpError(400, 'Your cart is empty. Add an item before checking out.');
@@ -181,15 +243,14 @@ async function createShopifyDraftCheckout(merchantConfig, session, options = {})
         throw new HttpError(400, `"${outOfStock.product_name}" is currently out of stock. Please remove it from cart.`);
     }
 
-    // Best-effort prefill from shopper's saved source store profile, merged with Cart Drawer form input
-    let savedProfile = null;
-    try {
-        savedProfile = await getSavedAddress(cartResult.session);
-    } catch {
-        savedProfile = null;
-    }
-
-    const activeSession = savedProfile?.session || cartResult.session;
+    const activeSession = {
+        ...cartResult.session,
+        ...(savedProfile?.session || {}),
+        cookies: {
+            ...(cartResult.session?.cookies || {}),
+            ...(savedProfile?.session?.cookies || {})
+        }
+    };
     const latestSessionToken = createSessionToken(activeSession);
 
     const savedAddr = savedProfile?.address || {};
@@ -805,7 +866,9 @@ async function verifyAndPrepareStoreEdit({
     allowed_domains,
     shopify_token = '',
     webhook_secret,
-    callback_base_url = ''
+    callback_base_url,
+    public_server_url,
+    fallback_callback_base = ''
 }) {
     const baseKey = existingStore?.details?.active_config_key || existingStore?.store_key;
     const baseConfig = decodeStoreKey(baseKey);
@@ -818,6 +881,14 @@ async function verifyAndPrepareStoreEdit({
     const nextSecret = (webhook_secret !== undefined && String(webhook_secret).trim() !== '')
         ? String(webhook_secret).trim()
         : (baseConfig.webhook_secret || '');
+
+    const hasExplicitUrl = public_server_url !== undefined || callback_base_url !== undefined;
+    const rawPublicUrl = public_server_url !== undefined ? public_server_url : callback_base_url;
+    const savedPublicServerUrl = hasExplicitUrl
+        ? normalizePublicServerUrl(rawPublicUrl, { allowEmpty: true })
+        : normalizePublicServerUrl(existingStore?.public_server_url || existingStore?.details?.public_server_url || '', { allowEmpty: true });
+    const effectiveWebhookBase = savedPublicServerUrl
+        || normalizePublicServerUrl(fallback_callback_base, { allowEmpty: true });
 
     let prevShop = existingStore.shopify_domain || baseConfig.shopify_store;
     try {
@@ -845,7 +916,7 @@ async function verifyAndPrepareStoreEdit({
         throw new HttpError(400, "Invalid Shopify token format. Shopify Admin API access tokens must start with 'shpat_'.");
     }
 
-    const cats = await getCategories(nextSourceUrl);
+    const cats = await getCategories(nextSourceUrl, { bypassCache: true });
     if (!Array.isArray(cats) || cats.length === 0) {
         throw new HttpError(400, `Could not load catalog categories from ${nextSourceUrl}. Verify this is a supported storefront.`);
     }
@@ -887,7 +958,7 @@ async function verifyAndPrepareStoreEdit({
         shopify_store: canonicalShop,
         shopify_token: nextToken,
         webhook_secret: nextSecret,
-        callback_base_url,
+        callback_base_url: effectiveWebhookBase,
         webhook_store_key: existingStore.store_key,
         has_read_orders: hasReadOrders
     });
@@ -905,10 +976,12 @@ async function verifyAndPrepareStoreEdit({
         source_url: nextSourceUrl,
         shopify_domain: canonicalShop,
         shopify_shop_name: shop.name || canonicalShop,
+        public_server_url: savedPublicServerUrl,
         detailsPatch: {
             currency: shop.currency || existingStore.details?.currency || '',
             categories_found: cats.length,
             allowed_domains: mergedAllowedDomains,
+            public_server_url: savedPublicServerUrl,
             webhook_status: webhookStatus,
             webhook_address: webhookAddress || existingStore.details?.webhook_address || '',
             granted_scopes: scopes,
@@ -931,8 +1004,15 @@ async function verifyMerchantSetupAndGenerateKey({
     shopify_token,
     allowed_domains = [],
     webhook_secret = '',
-    callback_base_url = ''
+    callback_base_url = '',
+    public_server_url,
+    fallback_callback_base = ''
 }) {
+    const rawServerUrl = public_server_url !== undefined ? public_server_url : callback_base_url;
+    const cleanPublicServerUrl = normalizePublicServerUrl(rawServerUrl, { allowEmpty: true });
+    const effectiveWebhookBase = cleanPublicServerUrl
+        || normalizePublicServerUrl(fallback_callback_base, { allowEmpty: true });
+
     const cleanStoreKey = createStoreKey({
         source_url,
         shopify_store,
@@ -944,7 +1024,7 @@ async function verifyMerchantSetupAndGenerateKey({
     const config = resolveMerchantConfig({ storeKey: cleanStoreKey, deferDomainBinding: true });
 
     // 1. Verify source store
-    const cats = await getCategories(config.source_url);
+    const cats = await getCategories(config.source_url, { bypassCache: true });
     if (!Array.isArray(cats) || cats.length === 0) {
         throw new HttpError(400, `Could not load catalog categories from ${config.source_url}. Verify this is a supported storefront.`);
     }
@@ -986,7 +1066,7 @@ async function verifyMerchantSetupAndGenerateKey({
         shopify_store: canonicalShop,
         shopify_token: config.shopify_token,
         webhook_secret,
-        callback_base_url,
+        callback_base_url: effectiveWebhookBase,
         webhook_store_key: finalStoreKey,
         has_read_orders: hasReadOrders
     });
@@ -1000,6 +1080,7 @@ async function verifyMerchantSetupAndGenerateKey({
         shopify_domain: canonicalShop,
         allowed_domains: mergedAllowedDomains,
         shopify_currency: shop.currency || '',
+        public_server_url: cleanPublicServerUrl || effectiveWebhookBase,
         granted_scopes: scopes,
         ready_for_checkout: readyForCheckout,
         missing_scopes: missingScopes,
@@ -1051,5 +1132,6 @@ module.exports = {
     handleShopifyOrderWebhook,
     verifyMerchantSetupAndGenerateKey,
     verifyAndPrepareStoreEdit,
+    syncShopifyOrderWebhook,
     removeShopifyWebhooksBestEffort
 };

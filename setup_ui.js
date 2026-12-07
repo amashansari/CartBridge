@@ -126,7 +126,7 @@ function renderSetupPage(defaultCallbackBase = '') {
       <div class="hint">Used to verify incoming Shopify <code>orders/create</code> webhooks cleanly per store.</div>
 
       <label for="callback_base_url">Public CartBridge Server URL</label>
-      <input id="callback_base_url" type="url" value="${safeCallback}" placeholder="https://your-service.onrender.com" />
+      <input id="callback_base_url" type="url" value="${safeCallback}" placeholder="https://cartbridge.yourdomain.com" />
 
       <button type="submit" id="submitBtn">Verify, Register Webhook &amp; Generate Store Key</button>
     </form>

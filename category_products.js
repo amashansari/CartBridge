@@ -3,26 +3,58 @@
  * Fetches products for a category for any store URL.
  */
 
-const { dynamicApiRequest, buildUpstreamError } = require('./client');
+const { dynamicApiRequest, buildUpstreamError, createTtlCache } = require('./client');
 const { getCategories } = require('./categories');
 const { normalizeProduct, normalizeSort } = require('./home');
 
-// Cache categories per store domain with bounded size to prevent memory exhaustion (DoS)
-const MAX_CATEGORY_CACHE_SIZE = 500;
-const categoryCache = new Map();
+const categoryProductsCache = createTtlCache({ ttlMs: 30 * 1000, maxSize: 300 });
+const catalogProductsCache = createTtlCache({ ttlMs: 30 * 1000, maxSize: 300 });
 
-async function getCachedCategories(storeUrl) {
-    const cached = categoryCache.get(storeUrl);
-    if (cached && (Date.now() - cached.time < 60 * 60 * 1000)) {
-        return cached.data;
+function buildSizeArray(sizeVal) {
+    if (!sizeVal) return [];
+    return Array.isArray(sizeVal) ? sizeVal : String(sizeVal).split(',').map(s => s.trim()).filter(Boolean);
+}
+
+/**
+ * Fetches generic (unscoped) catalog listing pages with 30s cache & request coalescing.
+ */
+async function listCatalogProducts(storeUrl, options = {}) {
+    if (!storeUrl) {
+        throw new Error('Source store URL is required');
     }
-    const data = await getCategories(storeUrl);
-    if (categoryCache.size >= MAX_CATEGORY_CACHE_SIZE) {
-        const oldestKey = categoryCache.keys().next().value;
-        categoryCache.delete(oldestKey);
-    }
-    categoryCache.set(storeUrl, { data, time: Date.now() });
-    return data;
+    const page = Math.max(1, parseInt(options.page, 10) || 1);
+    const limit = Math.min(24, Math.max(1, parseInt(options.limit || options.per_page, 10) || 20));
+    const sort = normalizeSort(options.sort || options.orderby);
+    const minPrice = (options.minPrice !== undefined && options.minPrice !== '') ? Number(options.minPrice) : '';
+    const maxPrice = (options.maxPrice !== undefined && options.maxPrice !== '') ? Number(options.maxPrice) : '';
+    const searchTerm = (options.brand || options.search || options.search_key || '').trim();
+    const sizes = buildSizeArray(options.size || options.sizes || options.size_id);
+
+    const cacheKey = [
+        String(storeUrl).trim().replace(/\/+$/, '').toLowerCase(),
+        page, limit, sort, minPrice, maxPrice, searchTerm.toLowerCase(), sizes.join(',')
+    ].join('::');
+
+    return catalogProductsCache.getOrLoad(cacheKey, async () => {
+        const payload = { page, per_page: limit, orderby: sort, with_count: 1 };
+        if (minPrice !== '') payload.min_price = minPrice;
+        if (maxPrice !== '') payload.max_price = maxPrice;
+        if (searchTerm) payload.search_key = searchTerm;
+        if (sizes.length > 0) payload.size_id = sizes;
+
+        const response = await dynamicApiRequest(storeUrl, 'category-products', payload, true, { retryable: true });
+        if (response.error || response.isTransientError || response.status >= 400 || !response.data || response.data?.status === false) {
+            throw buildUpstreamError(response, 'Failed to fetch catalog');
+        }
+        const rawList = response.data?.data || [];
+        const products = rawList.map(normalizeProduct);
+        const total = response.data?.in_stock_count ?? response.data?.total_product ?? products.length;
+
+        return {
+            pagination: { page, limit, total_in_stock: total, has_more: page * limit < total },
+            products
+        };
+    });
 }
 
 /**
@@ -36,7 +68,7 @@ async function getProductsByCategory(storeUrl, categorySlugOrId, options = {}) {
     const limit = Math.min(24, Math.max(1, parseInt(options.limit || options.per_page, 10) || 20));
     const sort = normalizeSort(options.sort || options.orderby);
 
-    const allCategories = await getCachedCategories(storeUrl);
+    const allCategories = await getCategories(storeUrl);
 
     let matchedCategory = null;
 
@@ -55,57 +87,59 @@ async function getProductsByCategory(storeUrl, categorySlugOrId, options = {}) {
         throw err;
     }
 
-    const payload = {
-        slug: [matchedCategory.slug],
-        category_type: [matchedCategory.type || 'category'],
-        page,
-        per_page: limit,
-        orderby: sort,
-        with_count: 1
-    };
-
-    if (options.minPrice !== undefined && options.minPrice !== '') {
-        payload.min_price = Number(options.minPrice);
-    }
-    if (options.maxPrice !== undefined && options.maxPrice !== '') {
-        payload.max_price = Number(options.maxPrice);
-    }
+    const minPrice = (options.minPrice !== undefined && options.minPrice !== '') ? Number(options.minPrice) : '';
+    const maxPrice = (options.maxPrice !== undefined && options.maxPrice !== '') ? Number(options.maxPrice) : '';
     const searchVal = (options.brand || options.search || options.q || options.query || options.search_key || '').trim();
-    if (searchVal) {
-        payload.search_key = searchVal;
-    }
-    if (options.size || options.sizes || options.size_id) {
-        const sizeVal = options.size || options.sizes || options.size_id;
-        const sizes = Array.isArray(sizeVal) ? sizeVal : String(sizeVal).split(',').map(s => s.trim()).filter(Boolean);
-        if (sizes.length > 0) payload.size_id = sizes;
-    }
+    const sizes = buildSizeArray(options.size || options.sizes || options.size_id);
 
-    const response = await dynamicApiRequest(storeUrl, 'category-products', payload, true, { retryable: true });
+    const cacheKey = [
+        String(storeUrl).trim().replace(/\/+$/, '').toLowerCase(),
+        matchedCategory.slug, page, limit, sort, minPrice, maxPrice, searchVal.toLowerCase(), sizes.join(',')
+    ].join('::');
 
-    if (response.error || response.isTransientError || response.status >= 400 || !response.data || response.data?.status === false) {
-        throw buildUpstreamError(response, 'Failed to fetch category products');
-    }
-
-    const rawList = response.data.data || [];
-    const products = rawList.map(normalizeProduct);
-
-    return {
-        category: {
-            id: matchedCategory.id,
-            name: matchedCategory.name,
-            slug: matchedCategory.slug,
-            image_url: matchedCategory.image_url
-        },
-        pagination: {
+    return categoryProductsCache.getOrLoad(cacheKey, async () => {
+        const payload = {
+            slug: [matchedCategory.slug],
+            category_type: [matchedCategory.type || 'category'],
             page,
-            limit,
-            total_in_stock: response.data.in_stock_count ?? response.data.total_product ?? products.length,
-            has_more: products.length >= limit
-        },
-        products
-    };
+            per_page: limit,
+            orderby: sort,
+            with_count: 1
+        };
+
+        if (minPrice !== '') payload.min_price = minPrice;
+        if (maxPrice !== '') payload.max_price = maxPrice;
+        if (searchVal) payload.search_key = searchVal;
+        if (sizes.length > 0) payload.size_id = sizes;
+
+        const response = await dynamicApiRequest(storeUrl, 'category-products', payload, true, { retryable: true });
+
+        if (response.error || response.isTransientError || response.status >= 400 || !response.data || response.data?.status === false) {
+            throw buildUpstreamError(response, 'Failed to fetch category products');
+        }
+
+        const rawList = response.data.data || [];
+        const products = rawList.map(normalizeProduct);
+
+        return {
+            category: {
+                id: matchedCategory.id,
+                name: matchedCategory.name,
+                slug: matchedCategory.slug,
+                image_url: matchedCategory.image_url
+            },
+            pagination: {
+                page,
+                limit,
+                total_in_stock: response.data.in_stock_count ?? response.data.total_product ?? products.length,
+                has_more: products.length >= limit
+            },
+            products
+        };
+    });
 }
 
 module.exports = {
-    getProductsByCategory
+    getProductsByCategory,
+    listCatalogProducts
 };

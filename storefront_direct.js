@@ -21,6 +21,7 @@
 }(typeof globalThis !== 'undefined' ? globalThis : this, function () {
     'use strict';
 
+    const DEFAULT_API_BASE = '__CB_PUBLIC_SERVER_URL__';
     const DEFAULT_CDN = {
         CATEGORY_IMG: 'https://cdn.cartpe.in/images/category_image_sm/',
         PRODUCT_LG: 'https://cdn.cartpe.in/images/gallery_lg/',
@@ -252,7 +253,8 @@
     }
 
     function createDirectClient(options = {}) {
-        const apiBase = String(options.apiBase || '').replace(/\/$/, '');
+        const injectedBase = (DEFAULT_API_BASE && !DEFAULT_API_BASE.startsWith('__CB_')) ? DEFAULT_API_BASE : '';
+        const apiBase = String(options.apiBase || injectedBase || '').replace(/\/$/, '');
         const storeKey = String(options.storeKey || '').trim();
         const sourceUrl = String(options.sourceUrl || '').trim();
         const shopDomain = String(options.shopDomain || (typeof location !== 'undefined' ? location.hostname : '')).trim();
@@ -268,8 +270,58 @@
         let configInFlight = null;
         let categoriesMemory = null;
         let categoriesInFlight = null;
-        let directDisabledForTab = false;
+        let homeMemory = null;
+        let homeInFlight = null;
+        const productMemory = new Map();
+        const productInFlight = new Map();
+        const directStorageKey = `cb_direct_disabled:${apiBase}:${storeKey || sourceUrl}`;
+        const DIRECT_DISABLE_TTL_MS = 15 * 60 * 1000;
+
+        function readDirectDisabledStorage() {
+            try {
+                if (typeof sessionStorage === 'undefined') return false;
+                const raw = sessionStorage.getItem(directStorageKey);
+                if (!raw) return false;
+                const ts = Number(raw);
+                if (Number.isFinite(ts) && Date.now() - ts < DIRECT_DISABLE_TTL_MS) return true;
+                sessionStorage.removeItem(directStorageKey);
+            } catch {
+                // Ignore storage restrictions
+            }
+            return false;
+        }
+
+        let directDisabledForTab = options.directMode === false || readDirectDisabledStorage();
+        function disableDirectMode() {
+            directDisabledForTab = true;
+            try {
+                if (typeof sessionStorage !== 'undefined') {
+                    sessionStorage.setItem(directStorageKey, String(Date.now()));
+                }
+            } catch {
+                // Ignore storage restrictions
+            }
+        }
         let sessionToken = String(options.sessionToken || '');
+        const requestTimeoutMs = Math.max(5000, Number(options.timeoutMs) || 18000);
+
+        async function timedFetch(targetUrl, init = {}) {
+            if (init.signal || typeof AbortController === 'undefined') {
+                return fetchImpl(targetUrl, init);
+            }
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), requestTimeoutMs);
+            try {
+                return await fetchImpl(targetUrl, { ...init, signal: ctrl.signal });
+            } catch (err) {
+                if (err && err.name === 'AbortError') {
+                    throw new Error('Upstream request timed out. Please try again shortly.');
+                }
+                throw err;
+            } finally {
+                clearTimeout(timer);
+            }
+        }
 
         function setSessionToken(token) {
             sessionToken = String(token || '');
@@ -312,7 +364,7 @@
                 headers['Authorization'] = `Bearer ${sessionToken}`;
             }
 
-            const res = await fetchImpl(buildGatewayUrl(path, queryObj), init);
+            const res = await timedFetch(buildGatewayUrl(path, queryObj), init);
             const json = await res.json();
             if (json?.data?.session_token && !path.includes('/api/auth/me')) {
                 sessionToken = json.data.session_token;
@@ -343,6 +395,9 @@
                     cdn: { ...DEFAULT_CDN, ...(d.cdn || {}) },
                     direct_mode: d.direct_mode || null
                 };
+                if (!d.direct_mode || d.direct_mode.enabled === false) {
+                    disableDirectMode();
+                }
                 return directConfig;
             })().finally(() => {
                 if (configInFlight === flight) {
@@ -367,8 +422,9 @@
                 throw new Error('DIRECT_MODE_DISABLED_FOR_TAB');
             }
             const cfg = await ensureDirectConfig();
-            if (!cfg?.store_url || !cfg?.aes_key) {
-                throw new Error('MISSING_DIRECT_CONFIG');
+            if (!cfg?.direct_mode?.enabled || !cfg?.store_url || !cfg?.aes_key) {
+                disableDirectMode();
+                throw new Error('DIRECT_MODE_DISABLED_FOR_TAB');
             }
             if (!FormDataCtor) {
                 throw new Error('FormData is not supported in this environment');
@@ -386,14 +442,14 @@
             try {
                 // Intentionally omit custom headers & keep credentials: 'omit' so browsers
                 // issue a simple CORS request without OPTIONS preflight.
-                res = await fetchImpl(targetUrl, {
+                res = await timedFetch(targetUrl, {
                     method: 'POST',
                     body: fd,
                     credentials: 'omit'
                 });
             } catch (networkErr) {
-                // Network/CORS errors disable direct mode for the remainder of the tab
-                directDisabledForTab = true;
+                // Network/CORS errors disable direct mode for the session
+                disableDirectMode();
                 throw networkErr;
             }
 
@@ -419,10 +475,10 @@
                     return await directFn();
                 } catch (err) {
                     if (err && (err.name === 'TypeError' || err.message === 'DIRECT_MODE_DISABLED_FOR_TAB' || /failed to fetch|cors|network/i.test(err.message || ''))) {
-                        directDisabledForTab = true;
+                        disableDirectMode();
                     } else if (!err.upstreamBusinessError) {
                         // Also allow fallback on unexpected transport/decryption issues, preserving business 404s when intended
-                        directDisabledForTab = true;
+                        disableDirectMode();
                     } else {
                         throw err;
                     }
@@ -432,8 +488,20 @@
         }
 
         async function getHomeData() {
-            const res = await cbRequest('/api/home', 'GET');
-            return res.data;
+            if (homeMemory && (Date.now() - homeMemory.at < 45000)) {
+                return homeMemory.data;
+            }
+            if (homeInFlight) return homeInFlight;
+
+            homeInFlight = cbRequest('/api/home', 'GET')
+                .then((res) => {
+                    homeMemory = { data: res.data, at: Date.now() };
+                    return res.data;
+                })
+                .finally(() => {
+                    homeInFlight = null;
+                });
+            return homeInFlight;
         }
 
         async function getCategories() {
@@ -590,7 +658,15 @@
                 throw new Error('A valid product slug or URL is required');
             }
 
-            return withDirectFallback(
+            const mem = productMemory.get(slug);
+            if (mem && (Date.now() - mem.at < 45000)) {
+                return mem.data;
+            }
+            if (productInFlight.has(slug)) {
+                return productInFlight.get(slug);
+            }
+
+            const flight = withDirectFallback(
                 async () => {
                     const res = await directApiPost('product-details', { slug });
                     if (!res.data || !res.data.data) {
@@ -607,7 +683,19 @@
                     const res = await cbRequest(`/api/product/${encodeURIComponent(slug)}`, 'GET');
                     return { ...res.data, source: 'gateway' };
                 }
-            );
+            ).then((detail) => {
+                if (productMemory.size >= 100) {
+                    const oldest = productMemory.keys().next().value;
+                    productMemory.delete(oldest);
+                }
+                productMemory.set(slug, { data: detail, at: Date.now() });
+                return detail;
+            }).finally(() => {
+                productInFlight.delete(slug);
+            });
+
+            productInFlight.set(slug, flight);
+            return flight;
         }
 
         return {

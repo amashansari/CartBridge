@@ -13,10 +13,26 @@ const https = require('https');
 const http = require('http');
 const net = require('net');
 const { URL } = require('url');
-const { getMasterKeyBuffer, HttpError } = require('./store_key');
+const { getMasterKeyBuffer, normalizePublicServerUrl, HttpError } = require('./store_key');
 const { resilientLookup } = require('./client');
+const { getCachedPublicServerUrl } = require('./db');
+const { recordCacheHit, recordCacheMiss } = require('./perf_monitor');
 
 const MEDIA_PATH_PREFIX = '/media';
+
+const mediaHttpsAgent = new https.Agent({
+    keepAlive: true,
+    keepAliveMsecs: 15000,
+    maxSockets: 48,
+    maxFreeSockets: 12
+});
+
+const mediaHttpAgent = new http.Agent({
+    keepAlive: true,
+    keepAliveMsecs: 15000,
+    maxSockets: 48,
+    maxFreeSockets: 12
+});
 const MEDIA_SIGN_CONTEXT = 'cartbridge-media-v1';
 const MAX_REDIRECTS = 3;
 const UPSTREAM_TIMEOUT_MS = 10000;
@@ -46,9 +62,17 @@ const IMAGE_EXT_REGEX = /\.(?:jpe?g|png|webp|gif|avif|bmp|ico|svg|mp4|webm|mov)(
 
 // Bounded LRU-ish in-memory cache for fast repeated thumbnail / banner loads
 const mediaCache = new Map();
+const inFlightMediaLoads = new Map();
+let cachedSigningKeyEntry = { masterBuf: null, key: null };
 
 function deriveMediaSigningKey() {
-    return crypto.createHmac('sha256', getMasterKeyBuffer()).update(MEDIA_SIGN_CONTEXT).digest();
+    const masterBuf = getMasterKeyBuffer();
+    if (cachedSigningKeyEntry.key && cachedSigningKeyEntry.masterBuf === masterBuf) {
+        return cachedSigningKeyEntry.key;
+    }
+    const key = crypto.createHmac('sha256', masterBuf).update(MEDIA_SIGN_CONTEXT).digest();
+    cachedSigningKeyEntry = { masterBuf, key };
+    return key;
 }
 
 function isDisallowedIpOrHost(hostname) {
@@ -148,15 +172,30 @@ function verifySignedMediaToken(token) {
     return parsed.toString();
 }
 
+function tryNormalizeBaseOrigin(candidate) {
+    if (!candidate) return '';
+    try {
+        return normalizePublicServerUrl(candidate, { allowEmpty: true });
+    } catch {
+        return '';
+    }
+}
+
 /**
- * Resolves the external media proxy base URL (e.g. `https://cdn.onvoroa.com/media`
- * or `https://cart-bridge.onvoroa.com/media`).
+ * Resolves the effective Public CartBridge Server URL origin in priority order:
+ * 1. Store-level override (`merchant.public_server_url`)
+ * 2. Persisted Admin User Setup / env global URL (`db.getCachedPublicServerUrl()`)
+ * 3. Current HTTP request host headers (`x-forwarded-host` / `host`)
  */
-function getPublicMediaBaseUrl(req = null) {
-    const envBase = String(process.env.PUBLIC_CDN_BASE_URL || '').trim().replace(/\/+$/, '');
-    if (envBase) {
-        if (envBase.endsWith(MEDIA_PATH_PREFIX)) return envBase;
-        return `${envBase}${MEDIA_PATH_PREFIX}`;
+function resolveEffectivePublicServerUrl(req = null, merchant = null) {
+    const storeUrlOverride = tryNormalizeBaseOrigin(merchant?.public_server_url || '');
+    if (storeUrlOverride) {
+        return storeUrlOverride;
+    }
+
+    const globalUrl = tryNormalizeBaseOrigin(getCachedPublicServerUrl());
+    if (globalUrl) {
+        return globalUrl;
     }
 
     if (req && req.headers) {
@@ -167,8 +206,27 @@ function getPublicMediaBaseUrl(req = null) {
             const proto = rawProto === 'http' || rawProto === 'https'
                 ? rawProto
                 : (req.socket?.encrypted || process.env.NODE_ENV === 'production' ? 'https' : 'http');
-            return `${proto}://${safeHost}${MEDIA_PATH_PREFIX}`;
+            return `${proto}://${safeHost}`;
         }
+    }
+
+    return '';
+}
+
+/**
+ * Resolves the external media proxy base URL (e.g. `https://cdn.example.com/media`
+ * or `${publicServerUrl}/media`).
+ */
+function getPublicMediaBaseUrl(req = null, merchant = null) {
+    const envBase = String(process.env.PUBLIC_CDN_BASE_URL || '').trim().replace(/\/+$/, '');
+    if (envBase) {
+        if (envBase.endsWith(MEDIA_PATH_PREFIX)) return envBase;
+        return `${envBase}${MEDIA_PATH_PREFIX}`;
+    }
+
+    const effectiveOrigin = resolveEffectivePublicServerUrl(req, merchant);
+    if (effectiveOrigin) {
+        return `${effectiveOrigin}${MEDIA_PATH_PREFIX}`;
     }
 
     return MEDIA_PATH_PREFIX;
@@ -287,7 +345,9 @@ function sanitizeAndRewritePublicPayload(value, reqOrBase, options = {}) {
     function visit(node, currentKey = '') {
         if (node === null || node === undefined) return node;
         if (typeof node === 'string') {
-            if (/^https?:\/\//i.test(node.trim())) {
+            if (node.indexOf('://') === -1) return node;
+            const trimmed = node.trim();
+            if (trimmed.startsWith('http://') || trimmed.startsWith('https://') || /^https?:\/\//i.test(trimmed)) {
                 return rewriteMediaUrl(node, publicMediaBase, extraSupplierHosts);
             }
             return rewriteEmbeddedMediaUrlsInText(node, publicMediaBase, extraSupplierHosts);
@@ -331,7 +391,7 @@ function sanitizePublicErrorMessage(message, extraSupplierHosts = []) {
     if (!message || typeof message !== 'string') {
         return 'Request could not be completed';
     }
-    let clean = String(message);
+    let clean = message.length > 1500 ? message.slice(0, 1500) : String(message);
     clean = clean.replace(/https?:\/\/[^\s"'<>]+/gi, '[upstream]');
     clean = clean.replace(/\b[a-z0-9.-]+\.cartpe\.in\b/gi, '[upstream]');
     for (const host of extraSupplierHosts) {
@@ -432,8 +492,17 @@ function sendMediaHeaders(res, contentType, etag, contentLength) {
 /**
  * Fetches and streams an allowlisted upstream media asset through `/media/...`.
  */
-function fetchAndProxyMedia(targetUrl, req, res, redirectDepth = 0) {
+function fetchAndProxyMedia(targetUrl, req, res, redirectDepth = 0, flightResolve = null) {
+    const finishFlight = () => {
+        if (flightResolve) {
+            const done = flightResolve;
+            flightResolve = null;
+            done();
+        }
+    };
+
     if (redirectDepth > MAX_REDIRECTS) {
+        finishFlight();
         res.writeHead(502, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({ status: 'error', message: 'Too many upstream redirects' }));
     }
@@ -442,52 +511,83 @@ function fetchAndProxyMedia(targetUrl, req, res, redirectDepth = 0) {
     try {
         parsed = new URL(targetUrl);
     } catch {
+        finishFlight();
         res.writeHead(400, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({ status: 'error', message: 'Invalid media target' }));
     }
 
     const allowLocalTest = process.env.NODE_ENV === 'test' || process.env.ALLOW_INSECURE_HTTP === '1';
     if (!['https:', 'http:'].includes(parsed.protocol) || (!allowLocalTest && parsed.protocol !== 'https:')) {
+        finishFlight();
         res.writeHead(403, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({ status: 'error', message: 'Forbidden media protocol' }));
     }
     if (!allowLocalTest && isDisallowedIpOrHost(parsed.hostname)) {
+        finishFlight();
         res.writeHead(403, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({ status: 'error', message: 'Forbidden media host' }));
     }
 
-    const client = parsed.protocol === 'https:' ? https : http;
+    const isHttps = parsed.protocol === 'https:';
+    const client = isHttps ? https : http;
     const isHead = req.method === 'HEAD';
+    let clientClosed = false;
+    let activeUpstreamRes = null;
+
+    const onClientClose = () => {
+        if (!res.writableFinished) {
+            clientClosed = true;
+            if (activeUpstreamRes && !activeUpstreamRes.complete) {
+                activeUpstreamRes.destroy();
+            }
+            upstreamReq.destroy();
+            finishFlight();
+        }
+    };
+    res.on('close', onClientClose);
+
     const upstreamReq = client.request(parsed, {
         method: isHead ? 'HEAD' : 'GET',
         headers: {
             'User-Agent': 'Mozilla/5.0 (compatible; CartBridgeMedia/1.0)',
             'Accept': 'image/*,video/*,*/*;q=0.8'
         },
+        agent: isHttps ? mediaHttpsAgent : mediaHttpAgent,
         lookup: ssrfSafeLookup,
         autoSelectFamily: false,
         timeout: UPSTREAM_TIMEOUT_MS
     }, (upstreamRes) => {
+        activeUpstreamRes = upstreamRes;
+        if (clientClosed) {
+            upstreamRes.resume();
+            finishFlight();
+            return;
+        }
+
         if (upstreamRes.statusCode >= 300 && upstreamRes.statusCode < 400 && upstreamRes.headers.location) {
             upstreamRes.resume();
             let nextUrl;
             try {
                 nextUrl = new URL(upstreamRes.headers.location, parsed).toString();
             } catch {
+                finishFlight();
                 res.writeHead(502, { 'Content-Type': 'application/json' });
                 return res.end(JSON.stringify({ status: 'error', message: 'Invalid media redirect' }));
             }
-            return fetchAndProxyMedia(nextUrl, req, res, redirectDepth + 1);
+            res.removeListener('close', onClientClose);
+            return fetchAndProxyMedia(nextUrl, req, res, redirectDepth + 1, flightResolve);
         }
 
         if (upstreamRes.statusCode === 404 || upstreamRes.statusCode === 410) {
             upstreamRes.resume();
+            finishFlight();
             res.writeHead(404, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ status: 'error', message: 'Media asset not found' }));
         }
 
         if (upstreamRes.statusCode >= 400) {
             upstreamRes.resume();
+            finishFlight();
             res.writeHead(503, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ status: 'error', message: 'Media origin temporarily unavailable' }));
         }
@@ -495,6 +595,7 @@ function fetchAndProxyMedia(targetUrl, req, res, redirectDepth = 0) {
         const rawCt = upstreamRes.headers['content-type'] || '';
         if (!isAllowedMediaContentType(rawCt, parsed.pathname)) {
             upstreamRes.resume();
+            finishFlight();
             res.writeHead(415, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ status: 'error', message: 'Unsupported upstream media type' }));
         }
@@ -502,6 +603,7 @@ function fetchAndProxyMedia(targetUrl, req, res, redirectDepth = 0) {
         const announcedLen = parseInt(upstreamRes.headers['content-length'] || '0', 10);
         if (announcedLen > MAX_MEDIA_BYTES) {
             upstreamRes.resume();
+            finishFlight();
             res.writeHead(413, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ status: 'error', message: 'Media asset exceeds size limit' }));
         }
@@ -511,24 +613,27 @@ function fetchAndProxyMedia(targetUrl, req, res, redirectDepth = 0) {
 
         if (req.headers['if-none-match'] && req.headers['if-none-match'] === etag) {
             upstreamRes.resume();
+            finishFlight();
             res.writeHead(304, { ETag: etag, 'Cache-Control': 'public, max-age=86400, s-maxage=604800' });
             return res.end();
         }
 
         if (isHead) {
             upstreamRes.resume();
+            finishFlight();
             sendMediaHeaders(res, fallbackCt, etag, announcedLen > 0 ? announcedLen : null);
             res.writeHead(200);
             return res.end();
         }
 
-        // Stream directly for large media (> MAX_CACHEABLE_BYTES), otherwise buffer into cache & send
-        const shouldBufferForCache = announcedLen > 0 && announcedLen <= MAX_CACHEABLE_BYTES;
-        if (!shouldBufferForCache) {
-            sendMediaHeaders(res, fallbackCt, etag, announcedLen > 0 ? announcedLen : null);
+        // Known large media (> MAX_CACHEABLE_BYTES) streams directly without buffering
+        if (announcedLen > MAX_CACHEABLE_BYTES) {
+            finishFlight();
+            sendMediaHeaders(res, fallbackCt, etag, announcedLen);
             res.writeHead(200);
             let streamed = 0;
             upstreamRes.on('data', (chunk) => {
+                if (clientClosed) return;
                 streamed += chunk.length;
                 if (streamed > MAX_MEDIA_BYTES) {
                     upstreamRes.destroy();
@@ -546,15 +651,44 @@ function fetchAndProxyMedia(targetUrl, req, res, redirectDepth = 0) {
             return;
         }
 
+        // Buffer cacheable thumbnails (including chunked responses without Content-Length up to 512 KB)
         const chunks = [];
         let totalBytes = 0;
+        let overflowStreaming = false;
         upstreamRes.on('data', (chunk) => {
+            if (clientClosed) return;
             totalBytes += chunk.length;
-            if (totalBytes <= MAX_CACHEABLE_BYTES) {
+            if (!overflowStreaming && totalBytes <= MAX_CACHEABLE_BYTES) {
                 chunks.push(chunk);
+                return;
             }
+            if (!overflowStreaming) {
+                overflowStreaming = true;
+                finishFlight();
+                sendMediaHeaders(res, fallbackCt, etag, announcedLen > 0 ? announcedLen : null);
+                res.writeHead(200);
+                for (const prevChunk of chunks) {
+                    res.write(prevChunk);
+                }
+                chunks.length = 0;
+            }
+            if (totalBytes > MAX_MEDIA_BYTES) {
+                upstreamRes.destroy();
+                if (!res.writableEnded) res.end();
+                return;
+            }
+            res.write(chunk);
         });
         upstreamRes.on('end', () => {
+            if (clientClosed) {
+                finishFlight();
+                return;
+            }
+            if (overflowStreaming) {
+                finishFlight();
+                if (!res.writableEnded) res.end();
+                return;
+            }
             const buffer = Buffer.concat(chunks);
             setCacheEntry(targetUrl, {
                 buffer,
@@ -562,11 +696,13 @@ function fetchAndProxyMedia(targetUrl, req, res, redirectDepth = 0) {
                 etag,
                 cachedAt: Date.now()
             });
+            finishFlight();
             sendMediaHeaders(res, fallbackCt, etag, buffer.length);
             res.writeHead(200);
             res.end(buffer);
         });
         upstreamRes.on('error', () => {
+            finishFlight();
             if (!res.headersSent) {
                 res.writeHead(503, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ status: 'error', message: 'Failed to load media asset' }));
@@ -581,7 +717,8 @@ function fetchAndProxyMedia(targetUrl, req, res, redirectDepth = 0) {
     });
 
     upstreamReq.on('error', (err) => {
-        if (!res.headersSent) {
+        finishFlight();
+        if (!res.headersSent && !clientClosed) {
             const status = err instanceof HttpError ? err.statusCode : 503;
             const msg = err instanceof HttpError ? err.message : 'Media upstream unavailable';
             res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -592,7 +729,7 @@ function fetchAndProxyMedia(targetUrl, req, res, redirectDepth = 0) {
     upstreamReq.end();
 }
 
-function handleMediaProxyRequest(req, res, pathname) {
+async function handleMediaProxyRequest(req, res, pathname) {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
         res.writeHead(405, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({ status: 'error', message: 'Method not allowed' }));
@@ -607,18 +744,48 @@ function handleMediaProxyRequest(req, res, pathname) {
         return res.end(JSON.stringify({ status: 'error', message: err.message }));
     }
 
-    const cached = getCacheEntry(targetUrl);
-    if (cached) {
-        if (req.headers['if-none-match'] && req.headers['if-none-match'] === cached.etag) {
-            res.writeHead(304, { ETag: cached.etag, 'Cache-Control': 'public, max-age=86400, s-maxage=604800' });
+    const sendCachedMedia = (entry) => {
+        if (req.headers['if-none-match'] && req.headers['if-none-match'] === entry.etag) {
+            res.writeHead(304, { ETag: entry.etag, 'Cache-Control': 'public, max-age=86400, s-maxage=604800' });
             return res.end();
         }
-        sendMediaHeaders(res, cached.contentType, cached.etag, cached.buffer.length);
+        sendMediaHeaders(res, entry.contentType, entry.etag, entry.buffer.length);
         res.writeHead(200);
-        return res.end(req.method === 'HEAD' ? undefined : cached.buffer);
+        return res.end(req.method === 'HEAD' ? undefined : entry.buffer);
+    };
+
+    const cached = getCacheEntry(targetUrl);
+    if (cached) {
+        recordCacheHit('media');
+        return sendCachedMedia(cached);
     }
 
-    return fetchAndProxyMedia(targetUrl, req, res, 0);
+    if (req.method === 'GET' && inFlightMediaLoads.has(targetUrl)) {
+        await inFlightMediaLoads.get(targetUrl).catch(() => null);
+        const nowCached = getCacheEntry(targetUrl);
+        if (nowCached) {
+            recordCacheHit('media');
+            return sendCachedMedia(nowCached);
+        }
+    }
+
+    recordCacheMiss('media');
+    if (req.method === 'GET' && !inFlightMediaLoads.has(targetUrl)) {
+        let flightResolve;
+        const flight = new Promise((resolve) => { flightResolve = resolve; });
+        inFlightMediaLoads.set(targetUrl, flight);
+        const cleanFlight = () => {
+            inFlightMediaLoads.delete(targetUrl);
+            if (flightResolve) {
+                const done = flightResolve;
+                flightResolve = null;
+                done();
+            }
+        };
+        return fetchAndProxyMedia(targetUrl, req, res, 0, cleanFlight);
+    }
+
+    return fetchAndProxyMedia(targetUrl, req, res, 0, null);
 }
 
 module.exports = {
@@ -628,6 +795,7 @@ module.exports = {
     ssrfSafeLookup,
     signMediaUrl,
     verifySignedMediaToken,
+    resolveEffectivePublicServerUrl,
     getPublicMediaBaseUrl,
     rewriteMediaUrl,
     rewriteEmbeddedMediaUrlsInText,

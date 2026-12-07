@@ -8,7 +8,140 @@ const https = require('https');
 const http = require('http');
 const dns = require('dns');
 const net = require('net');
+const zlib = require('zlib');
 const { URL } = require('url');
+const {
+    recordCacheHit,
+    recordCacheMiss,
+    recordOutboundMetric,
+    updateUpstreamConcurrency
+} = require('./perf_monitor');
+
+const MAX_CONCURRENT_UPSTREAM = Math.max(4, Number(process.env.MAX_CONCURRENT_UPSTREAM || 24));
+const MAX_UPSTREAM_QUEUE = Math.max(20, Number(process.env.MAX_UPSTREAM_QUEUE || 120));
+let activeUpstreamRequests = 0;
+const upstreamWaitQueue = [];
+
+function acquireUpstreamSlot() {
+    if (activeUpstreamRequests < MAX_CONCURRENT_UPSTREAM) {
+        activeUpstreamRequests++;
+        updateUpstreamConcurrency(activeUpstreamRequests, upstreamWaitQueue.length);
+        return Promise.resolve();
+    }
+    if (upstreamWaitQueue.length >= MAX_UPSTREAM_QUEUE) {
+        const busyErr = new Error('Upstream service temporarily unavailable. Please try again shortly.');
+        busyErr.statusCode = 503;
+        busyErr.isTransientError = true;
+        return Promise.reject(busyErr);
+    }
+    return new Promise((resolve) => {
+        upstreamWaitQueue.push(resolve);
+        updateUpstreamConcurrency(activeUpstreamRequests, upstreamWaitQueue.length);
+    });
+}
+
+function releaseUpstreamSlot() {
+    if (upstreamWaitQueue.length > 0) {
+        const nextResolve = upstreamWaitQueue.shift();
+        updateUpstreamConcurrency(activeUpstreamRequests, upstreamWaitQueue.length);
+        nextResolve();
+        return;
+    }
+    if (activeUpstreamRequests > 0) {
+        activeUpstreamRequests--;
+    }
+    updateUpstreamConcurrency(activeUpstreamRequests, upstreamWaitQueue.length);
+}
+
+// Persistent upstream HTTP/HTTPS connection pools eliminate repeated TCP + TLS handshakes
+const upstreamHttpsAgent = new https.Agent({
+    keepAlive: true,
+    keepAliveMsecs: 15000,
+    maxSockets: 64,
+    maxFreeSockets: 16
+});
+
+const upstreamHttpAgent = new http.Agent({
+    keepAlive: true,
+    keepAliveMsecs: 15000,
+    maxSockets: 64,
+    maxFreeSockets: 16
+});
+
+function decodeResponseBuffer(rawBuf, contentEncoding = '') {
+    const enc = String(contentEncoding || '').toLowerCase();
+    try {
+        if (enc.includes('gzip')) {
+            return zlib.gunzipSync(rawBuf);
+        }
+        if (enc.includes('deflate')) {
+            return zlib.inflateSync(rawBuf);
+        }
+        if (enc.includes('br') && typeof zlib.brotliDecompressSync === 'function') {
+            return zlib.brotliDecompressSync(rawBuf);
+        }
+    } catch {
+        // Fall back to raw buffer if upstream mislabels encoding
+    }
+    return rawBuf;
+}
+
+/**
+ * Shared bounded TTL + in-flight coalescing cache helper for catalog & discovery services.
+ */
+function createTtlCache({ ttlMs = 60000, maxSize = 200, metricName = 'catalog' } = {}) {
+    const entries = new Map();
+    const inFlight = new Map();
+
+    async function getOrLoad(key, loaderFn, { bypassCache = false } = {}) {
+        const disabled = bypassCache || process.env.DISABLE_CATALOG_CACHE === '1';
+        if (!disabled) {
+            const hit = entries.get(key);
+            if (hit && (Date.now() - hit.at < ttlMs)) {
+                recordCacheHit(metricName);
+                return hit.value;
+            }
+            if (inFlight.has(key)) {
+                recordCacheHit(metricName);
+                return inFlight.get(key);
+            }
+        }
+        recordCacheMiss(metricName);
+
+        const flight = Promise.resolve()
+            .then(() => loaderFn())
+            .then((val) => {
+                if (!disabled) {
+                    if (entries.size >= maxSize) {
+                        const oldestKey = entries.keys().next().value;
+                        entries.delete(oldestKey);
+                    }
+                    entries.set(key, { value: val, at: Date.now() });
+                }
+                return val;
+            })
+            .finally(() => {
+                inFlight.delete(key);
+            });
+
+        if (!disabled) {
+            inFlight.set(key, flight);
+        }
+        return flight;
+    }
+
+    function clear(prefix = '') {
+        if (!prefix) {
+            entries.clear();
+            return;
+        }
+        for (const k of entries.keys()) {
+            if (k.startsWith(prefix)) entries.delete(k);
+        }
+    }
+
+    return { getOrLoad, clear, entries };
+}
 
 if (typeof dns.setDefaultResultOrder === 'function') {
     dns.setDefaultResultOrder('ipv4first');
@@ -50,7 +183,7 @@ function resilientLookup(hostname, options, callback) {
 
     dns.lookup(cleanHost, { family: 4 }, (err, address) => {
         if (!err && address) {
-            if (dnsCache.size > 500) dnsCache.clear();
+            if (dnsCache.size >= 500) dnsCache.delete(dnsCache.keys().next().value);
             dnsCache.set(cleanHost, { address, at: Date.now() });
             return formatLookupResult(address, 4, options, callback);
         }
@@ -59,7 +192,7 @@ function resilientLookup(hostname, options, callback) {
         fallbackDnsResolver.resolve4(cleanHost, (rErr, addresses) => {
             if (!rErr && Array.isArray(addresses) && addresses.length > 0) {
                 const firstIp = addresses[0];
-                if (dnsCache.size > 500) dnsCache.clear();
+                if (dnsCache.size >= 500) dnsCache.delete(dnsCache.keys().next().value);
                 dnsCache.set(cleanHost, { address: firstIp, at: Date.now() });
                 return formatLookupResult(firstIp, 4, options, callback);
             }
@@ -125,7 +258,7 @@ function isPrivateOrBlockedHost(hostname) {
 /**
  * Fetches raw text from a URL (handles HTTP/HTTPS and 30x redirects with SSRF & status guards).
  */
-function fetchText(targetUrl, redirectDepth = 0) {
+function fetchTextOnce(targetUrl, redirectDepth = 0) {
     return new Promise((resolve, reject) => {
         if (redirectDepth > 5) {
             return reject(new Error('Too many upstream redirects'));
@@ -144,9 +277,14 @@ function fetchText(targetUrl, redirectDepth = 0) {
             return reject(new Error('Disallowed internal host'));
         }
 
-        const client = parsed.protocol === 'https:' ? https : http;
+        const isHttps = parsed.protocol === 'https:';
+        const client = isHttps ? https : http;
         const req = client.get(parsed, {
-            headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+            headers: {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+                'Accept-Encoding': 'gzip, deflate, br'
+            },
+            agent: isHttps ? upstreamHttpsAgent : upstreamHttpAgent,
             lookup: resilientLookup,
             autoSelectFamily: false,
             timeout: 8000
@@ -162,17 +300,32 @@ function fetchText(targetUrl, redirectDepth = 0) {
                 statusErr.statusCode = res.statusCode >= 500 ? 503 : res.statusCode;
                 return reject(statusErr);
             }
-            let data = '';
-            res.on('data', chunk => data += chunk);
-            res.on('end', () => resolve(data));
+            const chunks = [];
+            res.on('data', chunk => chunks.push(chunk));
+            res.on('end', () => {
+                const decoded = decodeResponseBuffer(Buffer.concat(chunks), res.headers['content-encoding']);
+                resolve(decoded.toString('utf8'));
+            });
         });
         req.on('timeout', () => {
             const tErr = new Error('Timeout fetching upstream bundle');
             tErr.statusCode = 503;
+            tErr.isTransientError = true;
             req.destroy(tErr);
         });
         req.on('error', reject);
     });
+}
+
+async function fetchText(targetUrl, redirectDepth = 0) {
+    try {
+        return await fetchTextOnce(targetUrl, redirectDepth);
+    } catch (err) {
+        const isRetryable = !err?.statusCode || err.statusCode >= 500 || err.isTransientError || err.reusedSocket;
+        if (!isRetryable) throw err;
+        await sleep(120);
+        return fetchTextOnce(targetUrl, redirectDepth);
+    }
 }
 
 /**
@@ -273,14 +426,34 @@ async function discoverStorePublicConfig(storeUrl) {
     };
 }
 
+const derivedKeyCache = new Map();
+const MAX_DERIVED_KEYS = 250;
+
 /**
- * Derives the AES-GCM crypto key from the store's key string.
+ * Derives and caches the AES-GCM crypto key from the store's key string.
  */
 async function getDerivedKey(keyStr) {
-    let hex = keyStr.slice(3, -3);
-    hex = hex.slice(0, 32) + hex.slice(36);
-    const rawKey = new Uint8Array(hex.match(/.{1,2}/g).map(g => parseInt(g, 16)));
-    return await crypto.subtle.importKey('raw', rawKey, 'AES-GCM', false, ['encrypt', 'decrypt']);
+    const cachedPromise = derivedKeyCache.get(keyStr);
+    if (cachedPromise) {
+        recordCacheHit('crypto_key');
+        return cachedPromise;
+    }
+    recordCacheMiss('crypto_key');
+    const importPromise = (async () => {
+        let hex = keyStr.slice(3, -3);
+        hex = hex.slice(0, 32) + hex.slice(36);
+        const rawKey = new Uint8Array(hex.match(/.{1,2}/g).map(g => parseInt(g, 16)));
+        return await crypto.subtle.importKey('raw', rawKey, 'AES-GCM', false, ['encrypt', 'decrypt']);
+    })().catch((err) => {
+        derivedKeyCache.delete(keyStr);
+        throw err;
+    });
+
+    if (derivedKeyCache.size >= MAX_DERIVED_KEYS) {
+        derivedKeyCache.delete(derivedKeyCache.keys().next().value);
+    }
+    derivedKeyCache.set(keyStr, importPromise);
+    return importPromise;
 }
 
 /**
@@ -373,6 +546,7 @@ function executeDynamicApiRequestAttempt(storeConfig, endpoint, encrypted, isMul
     return new Promise((resolve, reject) => {
         const headers = {
             'Accept': 'application/json',
+            'Accept-Encoding': 'gzip, deflate, br',
             'X-Tenant-Host': storeConfig.hostname,
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
         };
@@ -417,15 +591,18 @@ function executeDynamicApiRequestAttempt(storeConfig, endpoint, encrypted, isMul
             path: `/api/${endpoint.replace(/^\//, '')}`,
             method: 'POST',
             headers,
+            agent: isHttps ? upstreamHttpsAgent : upstreamHttpAgent,
             lookup: resilientLookup,
             autoSelectFamily: false,
             timeout: 15000
         }, (res) => {
-            let resBody = '';
+            const chunks = [];
             const setCookies = parseSetCookieHeaders(res.headers['set-cookie']);
-            res.on('data', chunk => resBody += chunk);
+            res.on('data', chunk => chunks.push(chunk));
             res.on('end', async () => {
-                const trimmed = String(resBody || '').trim();
+                const rawBuf = Buffer.concat(chunks);
+                const decodedBuf = decodeResponseBuffer(rawBuf, res.headers['content-encoding']);
+                const trimmed = decodedBuf.toString('utf8').trim();
                 const contentType = String(res.headers['content-type'] || '').toLowerCase();
                 const looksLikeHtml = trimmed.startsWith('<') || (contentType.includes('text/html') && !trimmed.startsWith('{'));
 
@@ -469,7 +646,8 @@ function executeDynamicApiRequestAttempt(storeConfig, endpoint, encrypted, isMul
                         status: is5xx ? 503 : res.statusCode,
                         upstreamStatus: res.statusCode,
                         isTransientError: is5xx,
-                        data: decrypted
+                        data: decrypted,
+                        retryAfter: res.headers['retry-after'] || ''
                     };
                     if (options.returnMeta) {
                         result.setCookies = setCookies;
@@ -505,6 +683,8 @@ function executeDynamicApiRequestAttempt(storeConfig, endpoint, encrypted, isMul
             const sanitized = new Error('Upstream service temporarily unavailable. Please try again shortly.');
             sanitized.statusCode = 503;
             sanitized.isTransientError = true;
+            sanitized.reusedSocket = Boolean(err.reusedSocket || req.reusedSocket);
+            sanitized.networkCode = String(err.code || '');
             reject(sanitized);
         });
         req.write(bodyBuffer);
@@ -512,25 +692,69 @@ function executeDynamicApiRequestAttempt(storeConfig, endpoint, encrypted, isMul
     });
 }
 
+function parseRetryAfterMs(retryAfterHeader, fallbackMs) {
+    const raw = String(retryAfterHeader || '').trim();
+    if (!raw) return fallbackMs;
+    const secs = Number(raw);
+    if (Number.isFinite(secs) && secs >= 0) {
+        return Math.min(2500, Math.max(100, Math.round(secs * 1000)));
+    }
+    return fallbackMs;
+}
+
+function jitterDelayMs(baseMs) {
+    return Math.max(50, Math.round(baseMs * (0.7 + Math.random() * 0.6)));
+}
+
 async function dynamicApiRequest(storeUrl, endpoint, payload = {}, isMultipart = true, options = {}) {
     const storeConfig = await getStoreConfig(storeUrl);
-    const maxAttempts = options.retryable === true ? 3 : 1;
-    const retryDelays = [150, 350];
+    const fullRetry = options.retryable === true;
+    const preSendRetry = !fullRetry && options.retryOnNetwork === 'pre_send';
+    const maxAttempts = fullRetry ? 3 : (preSendRetry ? 2 : 1);
+    const baseRetryDelays = [120, 300];
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         const encrypted = await encrypt(payload, storeConfig.keyString);
+        const startMs = Date.now();
+        await acquireUpstreamSlot();
         try {
             const result = await executeDynamicApiRequestAttempt(storeConfig, endpoint, encrypted, isMultipart, options);
-            const shouldRetry = attempt < maxAttempts && (result.isTransientError || result.status >= 500 || result.status === 429);
+            const dur = Date.now() - startMs;
+            const isRateLimited = result.upstreamStatus === 429 || result.status === 429;
+            const isTransient = Boolean(result.isTransientError || result.status >= 500 || isRateLimited);
+            recordOutboundMetric('upstream', {
+                durationMs: dur,
+                error: isTransient,
+                rateLimited: isRateLimited
+            });
+
+            const shouldRetry = fullRetry && attempt < maxAttempts && isTransient;
             if (!shouldRetry) {
                 return result;
             }
+            recordOutboundMetric('upstream', { retry: true });
+            const baseWait = jitterDelayMs(baseRetryDelays[attempt - 1] || 250);
+            const retryAfterMs = isRateLimited
+                ? parseRetryAfterMs(result.retryAfter || result.headers?.['retry-after'], baseWait)
+                : baseWait;
+            await sleep(retryAfterMs);
         } catch (err) {
-            if (attempt >= maxAttempts) {
+            const dur = Date.now() - startMs;
+            const isTimeout = Boolean(err?.message && err.message.toLowerCase().includes('timed out'));
+            recordOutboundMetric('upstream', {
+                durationMs: dur,
+                error: true,
+                timeout: isTimeout
+            });
+            const canRetryPreSend = preSendRetry && (err.reusedSocket || ['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED'].includes(err.networkCode));
+            if (attempt >= maxAttempts || (!fullRetry && !canRetryPreSend)) {
                 throw err;
             }
+            recordOutboundMetric('upstream', { retry: true });
+            await sleep(jitterDelayMs(baseRetryDelays[attempt - 1] || 200));
+        } finally {
+            releaseUpstreamSlot();
         }
-        await sleep(retryDelays[attempt - 1] || 300);
     }
 }
 
@@ -544,5 +768,6 @@ module.exports = {
     parseSetCookieHeaders,
     buildCookieHeader,
     resilientLookup,
+    createTtlCache,
     CDN
 };

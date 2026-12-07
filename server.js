@@ -41,10 +41,10 @@ const vm = require('vm');
 })();
 
 const { getCategories, getCategoryTree } = require('./categories');
-const { dynamicApiRequest, buildUpstreamError, discoverStorePublicConfig } = require('./client');
-const { getHomePageData, getBanners, normalizeProduct, normalizeSort } = require('./home');
+const { discoverStorePublicConfig } = require('./client');
+const { getHomePageData, getBanners } = require('./home');
 const { getProductDetail } = require('./product');
-const { getProductsByCategory } = require('./category_products');
+const { getProductsByCategory, listCatalogProducts } = require('./category_products');
 const { searchProducts } = require('./search');
 const {
     HttpError,
@@ -54,6 +54,7 @@ const {
     applyMerchantAccessOverrides,
     extractRawSessionToken,
     normalizeUrl,
+    normalizePublicServerUrl,
     normalizeHostIdentifier,
     isShopifyPreviewOrEditorHost,
     verifyDomainBinding,
@@ -80,6 +81,7 @@ const {
     inspectShopifyAccessScopes,
     verifyMerchantSetupAndGenerateKey,
     verifyAndPrepareStoreEdit,
+    syncShopifyOrderWebhook,
     removeShopifyWebhooksBestEffort
 } = require('./shopify_bridge');
 const {
@@ -87,6 +89,7 @@ const {
     prepareCustomOrWordpressEdit
 } = require('./platform_setup');
 const {
+    resolveEffectivePublicServerUrl,
     getPublicMediaBaseUrl,
     sanitizeAndRewritePublicPayload,
     getRewrittenCdnMap,
@@ -97,6 +100,10 @@ const { renderSetupPage } = require('./setup_ui');
 const db = require('./db');
 const auth = require('./auth');
 const { renderAdminLoginPage, renderAdminDashboardPage } = require('./admin_ui');
+const perfMonitor = require('./perf_monitor');
+
+const MAX_CONCURRENT_REQUESTS = Math.max(20, Number(process.env.MAX_CONCURRENT_REQUESTS || 150));
+const MAX_RATE_LIMIT_KEYS = Math.max(1000, Number(process.env.MAX_RATE_LIMIT_KEYS || 20000));
 
 const PORT = process.env.PORT || 3000;
 const HOST = '0.0.0.0';
@@ -151,11 +158,11 @@ function getCorsOriginForRequest(req, merchant = null, { isAdmin = false, allowP
     if (merchant) {
         const merchantPlatform = normalizePlatform(merchant.platform || 'shopify');
         if (merchantPlatform === 'shopify' && merchant.shopify_store) {
-            const allowedSet = buildAllowedHostSet(merchant.shopify_store, merchant.allowed_domains || []);
+            const allowedSet = merchant._allowedHostSet || buildAllowedHostSet(merchant.shopify_store, merchant.allowed_domains || []);
             return allowedSet.has(originHost) ? rawOrigin : '';
         }
         if ((merchantPlatform === 'custom' || merchantPlatform === 'wordpress') && Array.isArray(merchant.allowed_domains) && merchant.allowed_domains.length > 0) {
-            const allowedSet = buildAllowedHostSet('', merchant.allowed_domains);
+            const allowedSet = merchant._allowedHostSet || buildAllowedHostSet('', merchant.allowed_domains);
             return allowedSet.has(originHost) ? rawOrigin : '';
         }
     }
@@ -229,6 +236,10 @@ function checkRateLimit(key, maxRequests = 60, windowMs = 60000) {
     const now = Date.now();
     let bucket = rateLimitMap.get(key);
     if (!bucket || now > bucket.resetTime) {
+        if (!bucket && rateLimitMap.size >= MAX_RATE_LIMIT_KEYS) {
+            const oldestKey = rateLimitMap.keys().next().value;
+            rateLimitMap.delete(oldestKey);
+        }
         bucket = { count: 0, resetTime: now + windowMs };
         rateLimitMap.set(key, bucket);
     }
@@ -243,16 +254,35 @@ function getClientIp(req) {
     return req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress || '127.0.0.1';
 }
 
-function sendJson(res, statusCode, data, extraHeaders = null) {
-    const jsonStr = JSON.stringify(data, null, 2);
+function sendSerializedBuffer(res, statusCode, { rawBuf, gzipBuf }, extraHeaders = null) {
     const cors = extraHeaders || res._cbCorsHeaders || BASE_CORS_HEADERS;
+    const acceptEncoding = String(res._cbAcceptEncoding || '').toLowerCase();
+    const shouldGzip = Boolean(gzipBuf) && acceptEncoding.includes('gzip');
+    const outBuf = shouldGzip ? gzipBuf : rawBuf;
+    const baseVary = cors?.Vary || cors?.vary || 'Origin';
+    const varyHeader = String(baseVary).toLowerCase().includes('accept-encoding')
+        ? baseVary
+        : `${baseVary}, Accept-Encoding`;
+
     res.writeHead(statusCode, {
         ...SECURITY_HEADERS,
         ...cors,
         'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(jsonStr)
+        'Vary': varyHeader,
+        ...(shouldGzip ? { 'Content-Encoding': 'gzip' } : {}),
+        'Content-Length': outBuf.length
     });
-    res.end(jsonStr);
+    res.end(outBuf);
+}
+
+function sendJson(res, statusCode, data, extraHeaders = null) {
+    const jsonStr = JSON.stringify(data);
+    const rawBuf = Buffer.from(jsonStr, 'utf8');
+    const acceptEncoding = String(res._cbAcceptEncoding || '').toLowerCase();
+    const gzipBuf = (rawBuf.length >= 1024 && acceptEncoding.includes('gzip'))
+        ? zlib.gzipSync(rawBuf, { level: 6 })
+        : null;
+    return sendSerializedBuffer(res, statusCode, { rawBuf, gzipBuf }, extraHeaders);
 }
 
 function sendHtml(res, statusCode, htmlStr) {
@@ -310,9 +340,10 @@ function parseRequestBody(req, rawBuf) {
  * safely without corrupting string literals, template literals, or regex literals like https://).
  */
 function stripJsCommentsAndCompact(code) {
-    let out = '';
+    const parts = [];
     const len = code.length;
     let i = 0;
+    let spanStart = 0;
     let state = 'NORMAL'; // NORMAL | SINGLE | DOUBLE | TEMPLATE | LINE_COMMENT | BLOCK_COMMENT | REGEX
     let regexInClass = false;
     let lastSigChar = ';';
@@ -326,7 +357,7 @@ function stripJsCommentsAndCompact(code) {
         if (state === 'LINE_COMMENT') {
             if (ch === '\n') {
                 state = 'NORMAL';
-                out += '\n';
+                spanStart = i;
                 lastSigChar = '\n';
             }
             i++;
@@ -336,15 +367,14 @@ function stripJsCommentsAndCompact(code) {
             if (ch === '*' && next === '/') {
                 state = 'NORMAL';
                 i += 2;
+                spanStart = i;
                 continue;
             }
             i++;
             continue;
         }
         if (state === 'SINGLE') {
-            out += ch;
             if (ch === '\\' && next) {
-                out += next;
                 i += 2;
                 continue;
             }
@@ -356,9 +386,7 @@ function stripJsCommentsAndCompact(code) {
             continue;
         }
         if (state === 'DOUBLE') {
-            out += ch;
             if (ch === '\\' && next) {
-                out += next;
                 i += 2;
                 continue;
             }
@@ -370,9 +398,7 @@ function stripJsCommentsAndCompact(code) {
             continue;
         }
         if (state === 'TEMPLATE') {
-            out += ch;
             if (ch === '\\' && next) {
-                out += next;
                 i += 2;
                 continue;
             }
@@ -384,9 +410,7 @@ function stripJsCommentsAndCompact(code) {
             continue;
         }
         if (state === 'REGEX') {
-            out += ch;
             if (ch === '\\' && next) {
-                out += next;
                 i += 2;
                 continue;
             }
@@ -402,70 +426,77 @@ function stripJsCommentsAndCompact(code) {
 
         // NORMAL state
         if (ch === '/' && next === '/') {
+            if (i > spanStart) parts.push(code.slice(spanStart, i));
             state = 'LINE_COMMENT';
             i += 2;
             continue;
         }
         if (ch === '/' && next === '*') {
+            if (i > spanStart) parts.push(code.slice(spanStart, i));
             state = 'BLOCK_COMMENT';
             i += 2;
             continue;
         }
         if (ch === "'") {
             state = 'SINGLE';
-            out += ch;
             i++;
             continue;
         }
         if (ch === '"') {
             state = 'DOUBLE';
-            out += ch;
             i++;
             continue;
         }
         if (ch === '`') {
             state = 'TEMPLATE';
-            out += ch;
             i++;
             continue;
         }
         if (ch === '/' && regexPredecessors.has(lastSigChar)) {
             state = 'REGEX';
             regexInClass = false;
-            out += ch;
             i++;
             continue;
         }
 
-        out += ch;
         if (!/[ \t\r]/.test(ch)) {
             lastSigChar = ch;
         }
         i++;
     }
 
-    return out
-        .split(/\r?\n/)
-        .map(line => line.trim())
-        .filter(Boolean)
-        .join('\n')
-        .replace(/\/\/#\s*sourceMappingURL=.*$/gm, '');
+    if (spanStart < len && state !== 'LINE_COMMENT' && state !== 'BLOCK_COMMENT') {
+        parts.push(code.slice(spanStart));
+    }
+
+    return parts
+        .join('')
+        .replace(/\r/g, '')
+        .replace(/^[ \t]+|[ \t]+$/gm, '')
+        .replace(/\n{2,}/g, '\n')
+        .replace(/\/\/#\s*sourceMappingURL=.*$/gm, '')
+        .trim();
 }
 
 const sdkBundleCache = new Map();
+const MAX_SDK_BUNDLE_CACHE = 32;
+let sdkTemplateCache = { mtimeMs: 0, checkedAt: 0, template: '' };
+const SDK_STAT_CHECK_INTERVAL_MS = 15000;
 
-function getCompiledSdkBundle(mediaBaseUrl) {
+function getMinifiedSdkTemplate() {
     const sdkPath = path.join(__dirname, 'storefront_direct.js');
-    const stat = fs.statSync(sdkPath);
-    const cacheKey = `${stat.mtimeMs}::${mediaBaseUrl}`;
-    if (sdkBundleCache.has(cacheKey)) {
-        return sdkBundleCache.get(cacheKey);
+    const now = Date.now();
+    if (sdkTemplateCache.template && (now - sdkTemplateCache.checkedAt < SDK_STAT_CHECK_INTERVAL_MS)) {
+        return sdkTemplateCache;
     }
 
-    let raw = fs.readFileSync(sdkPath, 'utf8');
-    // Rewrite DEFAULT_CDN prefixes so compiled SDK does not embed cdn.cartpe.in literals
-    raw = raw.replace(/https:\/\/cdn\.cartpe\.in\/images\//g, `${mediaBaseUrl}/c/`);
+    const stat = fs.statSync(sdkPath);
+    sdkTemplateCache.checkedAt = now;
+    if (sdkTemplateCache.template && sdkTemplateCache.mtimeMs === stat.mtimeMs) {
+        return sdkTemplateCache;
+    }
 
+    const raw = fs.readFileSync(sdkPath, 'utf8');
     let minified = stripJsCommentsAndCompact(raw);
     try {
         new vm.Script(minified, { filename: 'cartbridge.min.js' });
@@ -474,25 +505,75 @@ function getCompiledSdkBundle(mediaBaseUrl) {
         minified = raw;
     }
 
-    const rawBuf = Buffer.from(minified, 'utf8');
-    const gzipBuf = zlib.gzipSync(rawBuf, { level: 9 });
+    sdkTemplateCache = { mtimeMs: stat.mtimeMs, checkedAt: now, template: minified };
+    return sdkTemplateCache;
+}
+
+function getRequestOrigin(req) {
+    const rawHost = String(req?.headers?.['x-forwarded-host'] || req?.headers?.host || '').split(',')[0].trim();
+    const safeHost = rawHost.replace(/[^a-zA-Z0-9.:-]/g, '');
+    if (!safeHost) return '';
+    const rawProto = String(req?.headers?.['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+    const proto = (rawProto === 'http' || rawProto === 'https')
+        ? rawProto
+        : (req?.socket?.encrypted || process.env.NODE_ENV === 'production' ? 'https' : 'http');
+    return `${proto}://${safeHost}`;
+}
+
+function getCompiledSdkBundle(mediaBaseUrl, publicServerUrl = '') {
+    const tpl = getMinifiedSdkTemplate();
+    const cacheKey = `${tpl.mtimeMs}::${mediaBaseUrl}::${publicServerUrl}`;
+    const hit = sdkBundleCache.get(cacheKey);
+    if (hit) {
+        perfMonitor.recordCacheHit('sdk');
+        return hit;
+    }
+    perfMonitor.recordCacheMiss('sdk');
+
+    // Substitute per-tenant URLs directly into pre-compiled template (zero re-minification)
+    let compiled = tpl.template.replace(/https:\/\/cdn\.cartpe\.in\/images\//g, `${mediaBaseUrl}/c/`);
+    compiled = compiled.replace(/__CB_PUBLIC_SERVER_URL__/g, publicServerUrl || '');
+
+    const rawBuf = Buffer.from(compiled, 'utf8');
+    const gzipBuf = zlib.gzipSync(rawBuf, { level: 6 });
     const etag = `"cb-sdk-${crypto.createHash('sha256').update(rawBuf).digest('hex').slice(0, 16)}"`;
     const entry = { rawBuf, gzipBuf, etag };
 
-    if (sdkBundleCache.size >= 20) {
-        sdkBundleCache.clear();
+    if (sdkBundleCache.size >= MAX_SDK_BUNDLE_CACHE) {
+        sdkBundleCache.delete(sdkBundleCache.keys().next().value);
     }
     sdkBundleCache.set(cacheKey, entry);
     return entry;
 }
 
-function sendSdkBundle(req, res, { versioned = false } = {}) {
-    const mediaBase = getPublicMediaBaseUrl(req);
-    const bundle = getCompiledSdkBundle(mediaBase);
+async function resolveOptionalSdkMerchant(query = {}, headers = {}) {
+    const rawKey = String(query?.store_key || headers?.['x-cb-store-key'] || '').trim();
+    if (!rawKey) return null;
+    try {
+        let merchant = resolveMerchantConfig({ storeKey: rawKey, deferDomainBinding: true });
+        const initialPlatform = normalizePlatform(merchant.platform || 'shopify');
+        const targetDomain = (initialPlatform === 'custom' || initialPlatform === 'wordpress')
+            ? (merchant.store_id || merchant.shopify_store || '')
+            : (merchant.shopify_store || query?.shop || '');
+        const access = await db.verifyStoreAccess(targetDomain, merchant.store_key);
+        if (!access.allowed) return null;
+        merchant = applyMerchantAccessOverrides(merchant, access);
+        return merchant;
+    } catch {
+        return null;
+    }
+}
+
+async function sendSdkBundle(req, res, { versioned = false, query = {} } = {}) {
+    await db.getPublicServerUrl().catch(() => '');
+    const sdkMerchant = await resolveOptionalSdkMerchant(query, req.headers);
+    const publicServerUrl = resolveEffectivePublicServerUrl(req, sdkMerchant);
+    const mediaBase = getPublicMediaBaseUrl(req, sdkMerchant);
+    const bundle = getCompiledSdkBundle(mediaBase, publicServerUrl);
     const clientEtag = req.headers['if-none-match'];
     const cacheControl = versioned
         ? 'public, max-age=31536000, immutable'
-        : 'public, max-age=3600';
+        : 'public, max-age=300, must-revalidate';
 
     if (clientEtag && clientEtag === bundle.etag) {
         res.writeHead(304, {
@@ -531,6 +612,7 @@ function isSensitiveProxyEndpoint(pathname) {
 }
 
 function getMerchantSupplierHosts(merchant) {
+    if (merchant?._supplierHosts) return merchant._supplierHosts;
     if (!merchant?.source_url) return [];
     try {
         return [new URL(merchant.source_url).hostname.toLowerCase()];
@@ -539,29 +621,136 @@ function getMerchantSupplierHosts(merchant) {
     }
 }
 
+function isPublicCatalogGetPath(rawUrl) {
+    const cleanPath = String(rawUrl || '').split('?')[0].replace(/\/$/, '') || '/';
+    return cleanPath === '/api/home' ||
+        cleanPath === '/api/home/banners' ||
+        cleanPath === '/api/categories' ||
+        cleanPath === '/api/categories/tree' ||
+        cleanPath === '/api/products' ||
+        cleanPath === '/api/search' ||
+        cleanPath === '/api/product' ||
+        cleanPath.startsWith('/api/product/') ||
+        /^\/api\/categor(?:y|ies)\/[^/]+\/products$/.test(cleanPath) ||
+        cleanPath === '/api/geo/pincode' ||
+        cleanPath === '/api/storefront/bootstrap';
+}
+
+const storefrontResponseCache = new WeakMap();
+const MAX_VARIANTS_PER_RESPONSE_OBJ = 8;
+
 function sendStorefrontJson(req, res, statusCode, data, merchant = null) {
-    const mediaBase = getPublicMediaBaseUrl(req);
+    const mediaBase = getPublicMediaBaseUrl(req, merchant);
     const supplierHosts = getMerchantSupplierHosts(merchant);
+    const cacheHeaders = (req.method === 'GET' && statusCode === 200)
+        ? {
+            ...(res._cbCorsHeaders || BASE_CORS_HEADERS),
+            'Cache-Control': isPublicCatalogGetPath(req.url) ? 'private, max-age=20' : 'no-store'
+        }
+        : null;
+
+    const canReuseSerialized = (
+        req.method === 'GET' &&
+        statusCode === 200 &&
+        process.env.DISABLE_CATALOG_CACHE !== '1' &&
+        data &&
+        data.status === 'success' &&
+        data.data &&
+        typeof data.data === 'object' &&
+        isPublicCatalogGetPath(req.url)
+    );
+
+    if (canReuseSerialized) {
+        const variantKey = `${mediaBase}::${supplierHosts.join(',')}::${data.total ?? ''}::${data.message ?? ''}`;
+        let variantMap = storefrontResponseCache.get(data.data);
+        if (!variantMap) {
+            variantMap = new Map();
+            storefrontResponseCache.set(data.data, variantMap);
+        }
+        const hit = variantMap.get(variantKey);
+        if (hit) {
+            perfMonitor.recordCacheHit('response_buf');
+            return sendSerializedBuffer(res, statusCode, hit, cacheHeaders);
+        }
+        perfMonitor.recordCacheMiss('response_buf');
+        const sanitized = sanitizeAndRewritePublicPayload(data, mediaBase, { supplierHosts });
+        const rawBuf = Buffer.from(JSON.stringify(sanitized), 'utf8');
+        const gzipBuf = rawBuf.length >= 1024 ? zlib.gzipSync(rawBuf, { level: 6 }) : null;
+        const entry = { rawBuf, gzipBuf };
+        if (variantMap.size >= MAX_VARIANTS_PER_RESPONSE_OBJ) {
+            variantMap.delete(variantMap.keys().next().value);
+        }
+        variantMap.set(variantKey, entry);
+        return sendSerializedBuffer(res, statusCode, entry, cacheHeaders);
+    }
+
     const sanitized = sanitizeAndRewritePublicPayload(data, mediaBase, { supplierHosts });
-    return sendJson(res, statusCode, sanitized);
+    return sendJson(res, statusCode, sanitized, cacheHeaders);
 }
 
 /**
  * Resolves merchant config from query, store_key, body, or headers and enforces active,
  * non-revoked, registered-domain, and App Proxy HMAC access checks.
  */
+const resolvedMerchantCache = new Map();
+const RESOLVED_MERCHANT_TTL_MS = 30 * 1000;
+const MAX_RESOLVED_MERCHANT_CACHE = 256;
+
 async function resolveActiveMerchant(req, query, body = {}, opts = {}) {
-    let merchant = resolveMerchantConfig({ query, headers: req.headers, body, deferDomainBinding: true });
-    const initialPlatform = normalizePlatform(merchant.platform || 'shopify');
-    const targetDomain = (initialPlatform === 'custom' || initialPlatform === 'wordpress')
-        ? (merchant.store_id || merchant.shopify_store || '')
-        : (merchant.shopify_store || query.shop || req.headers['x-shopify-domain'] || req.headers['x-shopify-shop-domain'] || '');
-    if (targetDomain || merchant.store_key) {
-        const access = await db.verifyStoreAccess(targetDomain, merchant.store_key);
-        if (!access.allowed) {
-            throw new HttpError(403, access.message || 'This store has been suspended or disabled by the administrator.', { code: access.code || 'STORE_DISABLED' });
+    await db.getPublicServerUrl().catch(() => '');
+
+    const rawStoreKey = String(body?.store_key || query?.store_key || req.headers?.['x-cb-store-key'] || '').trim();
+    const rawShop = String(query?.shop || req.headers?.['x-shopify-domain'] || req.headers?.['x-shopify-shop-domain'] || '').trim().toLowerCase();
+    const epoch = db.getStatusCacheEpoch();
+    const fastCacheKey = rawStoreKey ? `${epoch}::${rawStoreKey}::${rawShop}` : '';
+
+    let merchant = null;
+    if (fastCacheKey) {
+        const hit = resolvedMerchantCache.get(fastCacheKey);
+        if (hit && (Date.now() - hit.at < RESOLVED_MERCHANT_TTL_MS)) {
+            merchant = hit.merchant;
         }
-        merchant = applyMerchantAccessOverrides(merchant, access);
+    }
+
+    if (!merchant) {
+        merchant = resolveMerchantConfig({ query, headers: req.headers, body, deferDomainBinding: true });
+        const initialPlatform = normalizePlatform(merchant.platform || 'shopify');
+        const targetDomain = (initialPlatform === 'custom' || initialPlatform === 'wordpress')
+            ? (merchant.store_id || merchant.shopify_store || '')
+            : (merchant.shopify_store || query.shop || req.headers['x-shopify-domain'] || req.headers['x-shopify-shop-domain'] || '');
+        if (targetDomain || merchant.store_key) {
+            const access = await db.verifyStoreAccess(targetDomain, merchant.store_key);
+            if (!access.allowed) {
+                throw new HttpError(403, access.message || 'This store has been suspended or disabled by the administrator.', { code: access.code || 'STORE_DISABLED' });
+            }
+            merchant = applyMerchantAccessOverrides(merchant, access);
+        }
+
+        const effPlatform = normalizePlatform(merchant.platform || 'shopify');
+        const allowedSet = (effPlatform === 'shopify' && merchant.shopify_store)
+            ? buildAllowedHostSet(merchant.shopify_store, merchant.allowed_domains || [])
+            : ((effPlatform === 'custom' || effPlatform === 'wordpress') && Array.isArray(merchant.allowed_domains) && merchant.allowed_domains.length > 0
+                ? buildAllowedHostSet('', merchant.allowed_domains)
+                : new Set());
+        const keyHash16 = merchant.store_key
+            ? crypto.createHash('sha256').update(merchant.store_key).digest('hex').slice(0, 16)
+            : '';
+        let supplierHosts = [];
+        try {
+            if (merchant.source_url) supplierHosts = [new URL(merchant.source_url).hostname.toLowerCase()];
+        } catch {
+            supplierHosts = [];
+        }
+        merchant._allowedHostSet = allowedSet;
+        merchant._keyHash16 = keyHash16;
+        merchant._supplierHosts = supplierHosts;
+
+        if (fastCacheKey) {
+            if (resolvedMerchantCache.size >= MAX_RESOLVED_MERCHANT_CACHE) {
+                resolvedMerchantCache.delete(resolvedMerchantCache.keys().next().value);
+            }
+            resolvedMerchantCache.set(fastCacheKey, { merchant, at: Date.now() });
+        }
     }
 
     const corsOrigin = getCorsOriginForRequest(req, merchant);
@@ -603,6 +792,7 @@ async function resolveActiveMerchant(req, query, body = {}, opts = {}) {
                 body,
                 authorizedStore: merchant.shopify_store,
                 allowedDomains: merchant.allowed_domains || [],
+                allowedSet: merchant._allowedHostSet,
                 requireOrigin: process.env.REQUIRE_ORIGIN_FOR_STORE_KEY === '1',
                 hasValidProxyHmac
             });
@@ -613,6 +803,7 @@ async function resolveActiveMerchant(req, query, body = {}, opts = {}) {
                 body,
                 authorizedStore: '',
                 allowedDomains: merchant.allowed_domains,
+                allowedSet: merchant._allowedHostSet,
                 requireOrigin: false,
                 hasValidProxyHmac: false
             });
@@ -676,9 +867,30 @@ function assertPublicBootstrapSafe(payload) {
 }
 
 const server = http.createServer(async (req, res) => {
+    res._cbAcceptEncoding = String(req.headers['accept-encoding'] || '');
     const parsedUrl = url.parse(req.url, true);
     const pathname = parsedUrl.pathname.replace(/\/$/, '') || '/';
     const query = parsedUrl.query;
+
+    const reqStartMs = perfMonitor.beginHttpRequest();
+    let metricRecorded = false;
+    const finalizeRequestMetrics = () => {
+        if (metricRecorded) return;
+        metricRecorded = true;
+        perfMonitor.endHttpRequest(pathname, res.statusCode || 200, reqStartMs);
+    };
+    res.once('finish', finalizeRequestMetrics);
+    res.once('close', finalizeRequestMetrics);
+
+    if (pathname !== '/health' && perfMonitor.getActiveRequests() > MAX_CONCURRENT_REQUESTS) {
+        perfMonitor.recordShedRequest();
+        return sendJson(
+            res,
+            503,
+            { status: 'error', message: 'Server is busy handling traffic. Please retry shortly.' },
+            { ...BASE_CORS_HEADERS, 'Retry-After': '2' }
+        );
+    }
 
     if (req.method === 'OPTIONS') {
         const corsHeaders = (pathname.startsWith('/media/') || pathname.startsWith('/sdk/') || pathname === '/cb-storefront.js')
@@ -686,6 +898,11 @@ const server = http.createServer(async (req, res) => {
             : await resolvePreflightCorsHeaders(req, query);
         res.writeHead(204, corsHeaders);
         return res.end();
+    }
+
+    // Fast-path lightweight health check (zero DB/upstream calls, zero noisy stdout logging)
+    if (pathname === '/health' && req.method === 'GET') {
+        return sendJson(res, 200, { status: 'healthy', uptime: process.uptime() });
     }
 
     // Static browser probes (no-op)
@@ -716,7 +933,7 @@ const server = http.createServer(async (req, res) => {
     if ((pathname === '/sdk/cartbridge.min.js' || pathname === '/sdk/v1/cartbridge.min.js') && req.method === 'GET') {
         try {
             checkRateLimit(`sdk_ip_${getClientIp(req)}`, Number(process.env.RATE_LIMIT_MEDIA_PER_MIN || 240), 60000);
-            return sendSdkBundle(req, res, { versioned: pathname.startsWith('/sdk/v1/') });
+            return await sendSdkBundle(req, res, { versioned: pathname.startsWith('/sdk/v1/'), query });
         } catch (err) {
             const status = err.statusCode || 500;
             return sendJson(res, status, { status: 'error', message: status === 429 ? err.message : 'Failed to load storefront SDK bundle' });
@@ -724,7 +941,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/cb-storefront.js' && req.method === 'GET') {
-        return sendSdkBundle(req, res, { versioned: false });
+        return await sendSdkBundle(req, res, { versioned: false, query });
     }
 
     let activeMerchant = null;
@@ -760,17 +977,14 @@ const server = http.createServer(async (req, res) => {
             checkRateLimit(`api_ip_${clientIp}`, Number(process.env.RATE_LIMIT_IP_PER_MIN || 120), 60000);
             activeMerchant = await resolveActiveMerchant(req, query, body, { res, pathname });
             if (activeMerchant.store_key) {
-                const keyHash16 = crypto.createHash('sha256').update(activeMerchant.store_key).digest('hex').slice(0, 16);
+                const keyHash16 = activeMerchant._keyHash16 || crypto.createHash('sha256').update(activeMerchant.store_key).digest('hex').slice(0, 16);
                 checkRateLimit(`api_key_${keyHash16}`, Number(process.env.RATE_LIMIT_STORE_PER_MIN || 600), 60000);
             }
             storeUrl = activeMerchant.source_url;
         }
 
-        console.log(`[${new Date().toISOString()}] ${req.method} ${pathname}${storeUrl ? ` (Store: ${storeUrl})` : ''}`);
-
-        // Health Check
-        if (pathname === '/health' && req.method === 'GET') {
-            return sendJson(res, 200, { status: 'healthy', uptime: process.uptime() });
+        if (process.env.QUIET_REQUEST_LOGS !== '1') {
+            console.log(`[${new Date().toISOString()}] ${req.method} ${pathname}${storeUrl ? ` (Store: ${storeUrl})` : ''}`);
         }
 
         // ============================================================
@@ -835,10 +1049,87 @@ const server = http.createServer(async (req, res) => {
         if (pathname === '/admin' && req.method === 'GET') {
             const admin = requireAdmin(req, res);
             if (!admin) return;
-            const proto = req.headers['x-forwarded-proto'] || 'https';
-            const host = req.headers.host || '';
-            const callbackBase = host ? `${proto}://${host}` : '';
-            return sendHtml(res, 200, renderAdminDashboardPage({ admin, callbackBase }));
+            const savedServerUrl = await db.getPublicServerUrl();
+            const requestOrigin = getRequestOrigin(req);
+            const callbackBase = savedServerUrl || requestOrigin;
+            return sendHtml(res, 200, renderAdminDashboardPage({ admin, callbackBase, savedServerUrl, requestOrigin }));
+        }
+
+        // Admin API: Read Global / Default Public CartBridge Server URL
+        if (pathname === '/api/admin/settings/server-url' && req.method === 'GET') {
+            const admin = requireAdmin(req, res);
+            if (!admin) return;
+            const savedServerUrl = await db.getPublicServerUrl({ forceRefresh: true });
+            const requestOrigin = getRequestOrigin(req);
+            return sendJson(res, 200, {
+                status: 'success',
+                data: {
+                    public_server_url: savedServerUrl,
+                    effective_default_url: savedServerUrl || requestOrigin,
+                    request_origin: requestOrigin,
+                    env_cdn_override: Boolean(process.env.PUBLIC_CDN_BASE_URL)
+                }
+            });
+        }
+
+        // Admin API: Update Global / Default Public CartBridge Server URL across platforms
+        if (pathname === '/api/admin/settings/server-url' && (req.method === 'PUT' || req.method === 'POST' || req.method === 'PATCH')) {
+            const admin = requireAdmin(req, res);
+            if (!admin) return;
+            checkRateLimit(`admin_settings_${admin.id}`, 30, 60000);
+
+            const rawUrl = body.public_server_url !== undefined ? body.public_server_url : body.callback_base_url;
+            const cleanUrl = normalizePublicServerUrl(rawUrl, { allowEmpty: false });
+            const applyToAllStores = body.apply_to_all_stores !== false && body.apply_to_all_stores !== 'false';
+
+            const saveResult = await db.setPublicServerUrl(cleanUrl, { applyToAllStores });
+
+            let shopifyWebhooksSynced = 0;
+            const shopifyWebhookWarnings = [];
+            for (const s of (saveResult.updated_stores || [])) {
+                if (s.platform !== 'shopify') continue;
+                try {
+                    const effectiveKey = s.details?.active_config_key || s.store_key;
+                    if (!effectiveKey) continue;
+                    const cfg = decodeStoreKey(effectiveKey);
+                    if (!cfg.shopify_store || !cfg.shopify_token || !cfg.webhook_secret) continue;
+                    const granted = Array.isArray(s.details?.granted_scopes) ? s.details.granted_scopes : [];
+                    const hasReadOrders = granted.includes('read_orders') || granted.includes('write_orders');
+                    if (!hasReadOrders) continue;
+                    const syncRes = await syncShopifyOrderWebhook({
+                        shopify_store: cfg.shopify_store,
+                        shopify_token: cfg.shopify_token,
+                        webhook_secret: cfg.webhook_secret,
+                        callback_base_url: cleanUrl,
+                        webhook_store_key: s.store_key,
+                        has_read_orders: hasReadOrders
+                    });
+                    await db.updateStoreDetails(s.id, {
+                        webhook_status: syncRes.webhookStatus,
+                        ...(syncRes.webhookAddress ? { webhook_address: syncRes.webhookAddress } : {})
+                    });
+                    if (syncRes.webhookStatus === 'registered' || syncRes.webhookStatus === 'already_registered') {
+                        shopifyWebhooksSynced++;
+                    } else if (syncRes.webhookStatus && syncRes.webhookStatus.startsWith('failed:')) {
+                        shopifyWebhookWarnings.push(`${s.store_name}: ${syncRes.webhookStatus}`);
+                    }
+                } catch (whErr) {
+                    shopifyWebhookWarnings.push(`${s.store_name}: ${whErr.message}`);
+                }
+            }
+
+            sdkBundleCache.clear();
+            return sendJson(res, 200, {
+                status: 'success',
+                data: {
+                    public_server_url: saveResult.public_server_url,
+                    persisted_in: saveResult.persisted_in,
+                    schema_migration_required: saveResult.schema_migration_required,
+                    stores_updated: saveResult.stores_updated,
+                    shopify_webhooks_synced: shopifyWebhooksSynced,
+                    shopify_webhook_warnings: shopifyWebhookWarnings
+                }
+            });
         }
 
         // Admin API: Overview Stats
@@ -887,9 +1178,11 @@ const server = http.createServer(async (req, res) => {
             }
 
             const existingPlatform = db.normalizePlatform(existing.platform || existing.details?.platform || 'shopify');
-            const proto = req.headers['x-forwarded-proto'] || 'https';
-            const host = req.headers.host || '';
-            const defaultBase = host ? `${proto}://${host}` : '';
+            const globalDefaultUrl = await db.getPublicServerUrl();
+            const requestOrigin = getRequestOrigin(req);
+            const fallbackBase = globalDefaultUrl || requestOrigin;
+            const hasExplicitUrl = body.public_server_url !== undefined || body.callback_base_url !== undefined;
+            const submittedUrl = body.public_server_url !== undefined ? body.public_server_url : body.callback_base_url;
 
             let updated;
             if (existingPlatform === 'custom' || existingPlatform === 'wordpress') {
@@ -897,7 +1190,8 @@ const server = http.createServer(async (req, res) => {
                     existingStore: existing,
                     store_name: body.store_name,
                     source_url: body.source_url,
-                    allowed_domains: body.allowed_domains
+                    allowed_domains: body.allowed_domains,
+                    public_server_url: hasExplicitUrl ? submittedUrl : undefined
                 });
 
                 updated = await db.updateStoreInfo(storeId, {
@@ -905,11 +1199,13 @@ const server = http.createServer(async (req, res) => {
                     store_name: prepared.store_name,
                     shopify_domain: prepared.shopify_domain,
                     source_url: prepared.source_url,
+                    public_server_url: prepared.public_server_url,
                     user_name: body.user_name,
                     user_email: body.user_email,
                     user_phone: body.user_phone,
                     details: {
                         platform: existingPlatform,
+                        public_server_url: prepared.public_server_url,
                         allowed_domains: prepared.allowed_domains,
                         ...(prepared.categories_found !== undefined ? { categories_found: prepared.categories_found } : {}),
                         ...(prepared.override_key ? { active_config_key: prepared.override_key } : {}),
@@ -927,7 +1223,8 @@ const server = http.createServer(async (req, res) => {
                     allowed_domains: body.allowed_domains,
                     shopify_token: body.shopify_token,
                     webhook_secret: body.webhook_secret,
-                    callback_base_url: body.callback_base_url !== undefined ? body.callback_base_url : defaultBase
+                    public_server_url: hasExplicitUrl ? submittedUrl : undefined,
+                    fallback_callback_base: fallbackBase
                 });
 
                 updated = await db.updateStoreInfo(storeId, {
@@ -935,6 +1232,7 @@ const server = http.createServer(async (req, res) => {
                     store_name: prepared.store_name,
                     shopify_domain: prepared.shopify_domain,
                     source_url: prepared.source_url,
+                    public_server_url: prepared.public_server_url,
                     user_name: body.user_name,
                     user_email: body.user_email,
                     user_phone: body.user_phone,
@@ -948,6 +1246,7 @@ const server = http.createServer(async (req, res) => {
                 });
             }
 
+            sdkBundleCache.clear();
             return sendJson(res, 200, { status: 'success', data: updated });
         }
 
@@ -988,7 +1287,7 @@ const server = http.createServer(async (req, res) => {
                     const effectiveKey = store.details?.active_config_key || store.store_key;
                     const config = decodeStoreKey(effectiveKey);
                     const sourceToVerify = config.source_url || store.source_url;
-                    const categories = await getCategories(sourceToVerify);
+                    const categories = await getCategories(sourceToVerify, { bypassCache: true });
                     await db.updateStoreDetails(storeId, {
                         categories_found: categories.length,
                         missing_scopes: [],
@@ -1088,10 +1387,22 @@ const server = http.createServer(async (req, res) => {
             }
         }
 
+        // Admin API: Protected Performance & Health Diagnostics (no secrets/tokens/PII)
+        if (pathname === '/api/admin/diagnostics' && req.method === 'GET') {
+            const admin = requireAdmin(req, res);
+            if (!admin) return;
+            checkRateLimit(`admin_diag_${admin.id}`, 60, 60000);
+            return sendJson(res, 200, {
+                status: 'success',
+                data: perfMonitor.getDiagnosticsSnapshot()
+            });
+        }
+
         // Admin API: Change Password
         if (pathname === '/api/admin/change-password' && req.method === 'POST') {
             const admin = requireAdmin(req, res);
             if (!admin) return;
+            checkRateLimit(`admin_chpass_${admin.id}`, 10, 60000);
             const curPass = body.current_password || '';
             const newPass = body.new_password || '';
             if (!newPass || newPass.length < 6) {
@@ -1127,16 +1438,23 @@ const server = http.createServer(async (req, res) => {
             checkRateLimit(`admin_setup_${admin.id}`, 20, 60000);
 
             const platform = db.normalizePlatform(body.platform || 'shopify', { strict: Boolean(body.platform) });
-            const proto = req.headers['x-forwarded-proto'] || 'https';
-            const host = req.headers.host || '';
-            const defaultBase = host ? `${proto}://${host}` : '';
+            const globalDefaultUrl = await db.getPublicServerUrl();
+            const requestOrigin = getRequestOrigin(req);
+            const fallbackBase = globalDefaultUrl || requestOrigin;
+            const hasExplicitUrl = body.public_server_url !== undefined || body.callback_base_url !== undefined;
+            const rawSubmittedUrl = body.public_server_url !== undefined ? body.public_server_url : body.callback_base_url;
+            const cleanSubmittedUrl = hasExplicitUrl
+                ? normalizePublicServerUrl(rawSubmittedUrl, { allowEmpty: true })
+                : '';
+            const effectivePublicServerUrl = cleanSubmittedUrl || fallbackBase;
 
             if (platform === 'custom' || platform === 'wordpress') {
                 const result = await verifyCustomOrWordpressSetup({
                     platform,
                     store_name: body.store_name,
                     source_url: body.source_url,
-                    allowed_domains: body.allowed_domains || []
+                    allowed_domains: body.allowed_domains || [],
+                    public_server_url: cleanSubmittedUrl
                 });
 
                 await db.saveStoreSetup({
@@ -1144,12 +1462,14 @@ const server = http.createServer(async (req, res) => {
                     store_name: result.store_name,
                     shopify_domain: result.shopify_store,
                     source_url: result.source_url,
+                    public_server_url: cleanSubmittedUrl,
                     store_key: result.store_key,
                     user_name: body.user_name || result.store_name || 'Store Owner',
                     user_email: body.user_email || '',
                     user_phone: body.user_phone || null,
                     details: {
                         platform,
+                        public_server_url: cleanSubmittedUrl,
                         categories_found: result.categories_found,
                         allowed_domains: result.allowed_domains || [],
                         webhook_status: 'not_applicable',
@@ -1161,7 +1481,15 @@ const server = http.createServer(async (req, res) => {
                     }
                 });
 
-                return sendJson(res, 200, { status: 'success', data: result });
+                sdkBundleCache.clear();
+                return sendJson(res, 200, {
+                    status: 'success',
+                    data: {
+                        ...result,
+                        public_server_url: effectivePublicServerUrl,
+                        store_public_server_url: cleanSubmittedUrl
+                    }
+                });
             }
 
             const result = await verifyMerchantSetupAndGenerateKey({
@@ -1170,7 +1498,8 @@ const server = http.createServer(async (req, res) => {
                 allowed_domains: body.allowed_domains || [],
                 shopify_token: body.shopify_token,
                 webhook_secret: body.webhook_secret || '',
-                callback_base_url: body.callback_base_url || defaultBase
+                public_server_url: cleanSubmittedUrl,
+                fallback_callback_base: fallbackBase
             });
 
             // Automatically persist connected store and merchant user in database
@@ -1179,16 +1508,19 @@ const server = http.createServer(async (req, res) => {
                 store_name: body.store_name || result.shopify_shop_name || 'Shopify Store',
                 shopify_domain: result.shopify_domain || body.shopify_store,
                 source_url: body.source_url,
+                public_server_url: cleanSubmittedUrl,
                 store_key: result.store_key,
                 user_name: body.user_name || body.store_name || 'Store Owner',
                 user_email: body.user_email || '',
                 user_phone: body.user_phone || null,
                 details: {
                     platform: 'shopify',
+                    public_server_url: cleanSubmittedUrl,
                     currency: result.shopify_currency,
                     categories_found: result.categories_found,
                     allowed_domains: result.allowed_domains || [],
                     webhook_status: result.webhook_status,
+                    ...(result.webhook_address ? { webhook_address: result.webhook_address } : {}),
                     granted_scopes: result.granted_scopes,
                     ready_for_checkout: result.ready_for_checkout,
                     missing_scopes: result.missing_scopes,
@@ -1197,7 +1529,16 @@ const server = http.createServer(async (req, res) => {
                 }
             });
 
-            return sendJson(res, 200, { status: 'success', data: { platform: 'shopify', ...result } });
+            sdkBundleCache.clear();
+            return sendJson(res, 200, {
+                status: 'success',
+                data: {
+                    platform: 'shopify',
+                    ...result,
+                    public_server_url: effectivePublicServerUrl,
+                    store_public_server_url: cleanSubmittedUrl
+                }
+            });
         }
 
         // Root Route -> Redirect browser to Admin Panel, or return minimal status for API requests
@@ -1226,38 +1567,10 @@ const server = http.createServer(async (req, res) => {
                 return sendStorefrontJson(req, res, 200, { status: 'success', data: result }, activeMerchant);
             }
 
-            const page = Math.max(1, parseInt(query.page, 10) || 1);
-            const limit = Math.min(24, Math.max(1, parseInt(query.limit || query.per_page, 10) || 20));
-            const sort = normalizeSort(query.sort || query.orderby);
-
-            const payload = { page, per_page: limit, orderby: sort, with_count: 1 };
-            if (query.minPrice !== undefined && query.minPrice !== '') payload.min_price = Number(query.minPrice);
-            if (query.maxPrice !== undefined && query.maxPrice !== '') payload.max_price = Number(query.maxPrice);
-
-            const searchTerm = (query.brand || query.search || query.search_key || '').trim();
-            if (searchTerm) {
-                payload.search_key = searchTerm;
-            }
-            if (query.size || query.sizes || query.size_id) {
-                const sizeVal = query.size || query.sizes || query.size_id;
-                const sizes = Array.isArray(sizeVal) ? sizeVal : String(sizeVal).split(',').map(s => s.trim()).filter(Boolean);
-                if (sizes.length > 0) payload.size_id = sizes;
-            }
-
-            const response = await dynamicApiRequest(storeUrl, 'category-products', payload, true, { retryable: true });
-            if (response.error || response.isTransientError || response.status >= 400 || !response.data || response.data?.status === false) {
-                throw buildUpstreamError(response, 'Failed to fetch catalog');
-            }
-            const rawList = response.data?.data || [];
-            const products = rawList.map(normalizeProduct);
-            const total = response.data?.in_stock_count ?? response.data?.total_product ?? products.length;
-
+            const result = await listCatalogProducts(storeUrl, query);
             return sendStorefrontJson(req, res, 200, {
                 status: 'success',
-                data: {
-                    pagination: { page, limit, total_in_stock: total, has_more: page * limit < total },
-                    products
-                }
+                data: result
             }, activeMerchant);
         }
 
@@ -1291,18 +1604,23 @@ const server = http.createServer(async (req, res) => {
         }
 
         if (pathname === '/api/storefront/bootstrap' && req.method === 'GET') {
+            await db.getPublicServerUrl().catch(() => '');
             const publicConfig = await discoverStorePublicConfig(storeUrl);
             const originBase = publicConfig.store_url;
-            const mediaBase = getPublicMediaBaseUrl(req);
+            const mediaBase = getPublicMediaBaseUrl(req, activeMerchant);
+            const effectivePublicServerUrl = resolveEffectivePublicServerUrl(req, activeMerchant);
             const rewrittenCdn = getRewrittenCdnMap(publicConfig.cdn, mediaBase);
-            const hideBootstrapSource = process.env.HIDE_SOURCE_DOMAINS === '1' || process.env.ENABLE_DIRECT_BOOTSTRAP === '0';
+            // Default direct browser mode OFF unless explicitly opted in (prevents duplicate-ACAO CORS errors on upstream origins)
+            const hideBootstrapSource = process.env.HIDE_SOURCE_DOMAINS === '1' || process.env.ENABLE_DIRECT_BOOTSTRAP !== '1';
 
             const rawBootstrap = hideBootstrapSource
                 ? {
+                    ...(effectivePublicServerUrl ? { public_server_url: effectivePublicServerUrl } : {}),
                     cdn: rewrittenCdn,
                     direct_mode: { enabled: false }
                 }
                 : {
+                    ...(effectivePublicServerUrl ? { public_server_url: effectivePublicServerUrl } : {}),
                     store_url: originBase,
                     aes_key: publicConfig.aes_key,
                     cdn: rewrittenCdn,
@@ -1563,6 +1881,7 @@ const server = http.createServer(async (req, res) => {
 // Configure production reverse-proxy keep-alive alignments (Cloudflare / Render / ALB)
 server.keepAliveTimeout = 65000;
 server.headersTimeout = 66000;
+server.requestTimeout = 45000;
 
 async function startServer(port = PORT, host = HOST) {
     try {
@@ -1586,6 +1905,7 @@ async function startServer(port = PORT, host = HOST) {
 // Graceful shutdown on SIGTERM / SIGINT signals
 function gracefulShutdown(signal) {
     console.log(`\nReceived ${signal}. Shutting down CartBridge gracefully...`);
+    perfMonitor.stopMonitor();
     server.close(() => {
         console.log('CartBridge HTTP server closed cleanly. Exiting.');
         process.exit(0);

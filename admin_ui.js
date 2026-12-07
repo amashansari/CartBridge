@@ -185,10 +185,13 @@ function renderAdminLoginPage(errorMessage = '', redirectUrl = '/admin') {
 </html>`;
 }
 
-function renderAdminDashboardPage({ admin, callbackBase = '' }) {
+function renderAdminDashboardPage({ admin, callbackBase = '', savedServerUrl = '', requestOrigin = '' }) {
     const safeAdminEmail = escapeHtml(admin?.email || 'Admin');
     const safeAdminRole = escapeHtml(admin?.role || 'superadmin');
     const safeCallback = escapeHtml(callbackBase || '');
+    const safeSavedServerUrl = escapeHtml(savedServerUrl || '');
+    const safeRequestOrigin = escapeHtml(requestOrigin || '');
+    const hasSavedServerUrl = Boolean(savedServerUrl);
 
     return `<!doctype html>
 <html lang="en">
@@ -1185,7 +1188,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
                 <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
               </svg>
             </span>
-            Setup Wizard
+            User Setup
           </a>
         </li>
         <li>
@@ -1265,7 +1268,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
             <div class="panel-header">
               <div>
                 <div class="panel-title">Recent Stores</div>
-                <div class="panel-sub">Latest connected Shopify store deployments</div>
+                <div class="panel-sub">Latest connected store deployments across Shopify, Custom (Next.js), and WordPress</div>
               </div>
               <button class="btn-secondary" onclick="switchTab('stores')">View All &rarr;</button>
             </div>
@@ -1343,12 +1346,46 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
           </div>
         </section>
 
-        <!-- TAB 3: SETUP WIZARD -->
+        <!-- TAB 3: USER SETUP -->
         <section id="tab-setup" class="tab-content">
+          <div class="panel" style="max-width: 680px; margin: 0 auto 20px;">
+            <div class="panel-header">
+              <div>
+                <div class="panel-title" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                  <span>Public CartBridge Server URL</span>
+                  <span id="serverUrlModeBadge" class="status-pill ${hasSavedServerUrl ? 'active' : 'disabled'}" style="font-size: 11px;">
+                    <span class="status-dot ${hasSavedServerUrl ? 'active' : 'disabled'}"></span>
+                    ${hasSavedServerUrl ? 'Saved in DB' : 'Auto-detected'}
+                  </span>
+                </div>
+                <div class="panel-sub">Configure and update the public gateway URL applied consistently across Shopify, Custom (Next.js), WordPress, hosted SDK, and proxied media URLs.</div>
+              </div>
+            </div>
+
+            <div class="form-container">
+              <div id="serverUrlErrorBox" class="edit-error-box"></div>
+              <form id="serverUrlConfigForm">
+                <div class="form-field">
+                  <label for="global_public_server_url">Public CartBridge Server URL</label>
+                  <input id="global_public_server_url" type="text" value="${safeCallback}" placeholder="https://cartbridge.yourdomain.com" required />
+                  <div class="field-hint">Canonical gateway origin (<code>https://...</code> in production). Persisted across restarts and pre-filled for new stores.</div>
+                </div>
+                <div class="form-field" style="margin-bottom: 18px;">
+                  <label style="display: flex; align-items: center; gap: 8px; font-weight: 500; cursor: pointer;">
+                    <input id="apply_url_to_all_stores" type="checkbox" checked style="width: auto; height: auto;" />
+                    <span>Apply updated URL across all existing stores (Shopify, Custom Next.js, WordPress) and re-sync Shopify webhooks</span>
+                  </label>
+                </div>
+                <button type="submit" id="saveServerUrlBtn" class="btn-primary">Save Public Server URL</button>
+              </form>
+              <div id="serverUrlResultBox" class="setup-result"></div>
+            </div>
+          </div>
+
           <div class="panel" style="max-width: 680px; margin: 0 auto;">
             <div class="panel-header">
               <div>
-                <div class="panel-title">Connect Store</div>
+                <div class="panel-title">Connect User &amp; Store</div>
                 <div class="panel-sub">Select a target platform, validate the upstream source catalog, generate a sealed store key, and save the tenant.</div>
               </div>
             </div>
@@ -1388,6 +1425,12 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
                   <div class="field-hint">Upstream supplier catalog endpoint URL (e.g. <code>https://supplier-store.com</code>).</div>
                 </div>
 
+                <div class="form-field">
+                  <label for="setup_callback_base">Public CartBridge Server URL</label>
+                  <input id="setup_callback_base" type="text" value="${safeCallback}" placeholder="https://cartbridge.yourdomain.com" />
+                  <div class="field-hint" id="setup_callback_hint">Used across Shopify webhooks, Custom (Next.js) API config, WordPress endpoints, hosted SDK, and proxied media assets. Leave blank to inherit the saved global URL.</div>
+                </div>
+
                 <div id="setupShopifyFields">
                   <div class="form-field">
                     <label for="setup_shopify_store">Shopify Store Domain</label>
@@ -1405,11 +1448,6 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
                     <label for="setup_webhook_secret">Webhook Secret (Optional)</label>
                     <input id="setup_webhook_secret" type="password" placeholder="shpss_••••••••••••••••••••••••••••••••" />
                     <div class="field-hint">Used to sign &amp; verify incoming Shopify <code>orders/create</code> events.</div>
-                  </div>
-
-                  <div class="form-field">
-                    <label for="setup_callback_base">Public CartBridge Server URL</label>
-                    <input id="setup_callback_base" type="url" value="${safeCallback}" placeholder="server url" />
                   </div>
                 </div>
 
@@ -1444,6 +1482,13 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
               <div class="form-field">
                 <label>Role</label>
                 <input type="text" value="${safeAdminRole}" disabled style="background: #f1f5f9; color: #64748b; cursor: not-allowed;" />
+              </div>
+              <div class="form-field" style="margin-bottom: 0;">
+                <label>Active Public CartBridge Server URL</label>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                  <input id="settingsCurrentServerUrl" type="text" value="${safeCallback}" disabled style="background: #f1f5f9; color: #334155; cursor: not-allowed;" />
+                  <button type="button" class="btn-secondary" style="flex-shrink: 0;" onclick="switchTab('setup')">Manage</button>
+                </div>
               </div>
             </div>
           </div>
@@ -1535,7 +1580,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
           </div>
           <div class="form-field" id="editCallbackGroup">
             <label for="edit_callback_base">Public CartBridge Server URL</label>
-            <input id="edit_callback_base" type="url" value="${safeCallback}" placeholder="https://cart-bridge.onvoroa.com" />
+            <input id="edit_callback_base" type="text" value="${safeCallback}" placeholder="https://cartbridge.yourdomain.com" />
           </div>
         </div>
         <div class="form-field">
@@ -1583,6 +1628,55 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
     let storesData = [];
     let allStoresCache = [];
     let pendingStoreAction = null;
+    let currentGlobalServerUrl = ${JSON.stringify(savedServerUrl || '').replace(/</g, '\\u003c')};
+    const currentRequestOrigin = ${JSON.stringify(requestOrigin || '').replace(/</g, '\\u003c')};
+
+    function validatePublicServerUrlInput(rawVal, { allowEmpty = true } = {}) {
+      const trimmed = String(rawVal || '').trim();
+      if (!trimmed) {
+        if (allowEmpty) return '';
+        throw new Error('Public CartBridge Server URL is required. Example: https://cartbridge.yourdomain.com');
+      }
+      let candidate = trimmed;
+      if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(candidate)) {
+        if (!/^https?:\\/\\//i.test(candidate)) {
+          throw new Error('Public CartBridge Server URL must start with https:// or http://');
+        }
+      } else {
+        candidate = 'https://' + candidate;
+      }
+      let parsed;
+      try {
+        parsed = new URL(candidate);
+      } catch {
+        throw new Error('Invalid Public CartBridge Server URL format. Example: https://cartbridge.yourdomain.com');
+      }
+      if (parsed.username || parsed.password) {
+        throw new Error('Public CartBridge Server URL must not contain embedded credentials.');
+      }
+      if (parsed.search || parsed.hash) {
+        throw new Error('Public CartBridge Server URL must not include query parameters or hash fragments.');
+      }
+      return parsed.origin;
+    }
+
+    function syncServerUrlDisplays(newUrl, isPersisted) {
+      currentGlobalServerUrl = newUrl || '';
+      const displayVal = currentGlobalServerUrl || currentRequestOrigin || '';
+      const globalInput = document.getElementById('global_public_server_url');
+      if (globalInput) globalInput.value = displayVal;
+      const setupInput = document.getElementById('setup_callback_base');
+      if (setupInput) setupInput.value = displayVal;
+      const settingsInput = document.getElementById('settingsCurrentServerUrl');
+      if (settingsInput) settingsInput.value = displayVal;
+      const badge = document.getElementById('serverUrlModeBadge');
+      if (badge) {
+        const persisted = Boolean(isPersisted && currentGlobalServerUrl);
+        badge.className = 'status-pill ' + (persisted ? 'active' : 'disabled');
+        badge.innerHTML = '<span class="status-dot ' + (persisted ? 'active' : 'disabled') + '"></span>' +
+          (persisted ? 'Saved in DB' : 'Auto-detected');
+      }
+    }
 
     function getStorePlatform(store) {
       const raw = String(store?.platform || store?.details?.platform || 'shopify').toLowerCase().trim();
@@ -1768,7 +1862,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       const titles = {
         dashboard: 'Dashboard',
         stores: 'Users & Stores',
-        setup: 'Setup Wizard',
+        setup: 'User Setup',
         settings: 'Settings'
       };
       document.getElementById('pageHeading').textContent = titles[tabId] || 'Admin';
@@ -1903,9 +1997,9 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       }).join('');
     }
 
-    function copyText(str) {
+    function copyText(str, msg) {
       navigator.clipboard.writeText(str).then(() => {
-        showToast('Store key copied to clipboard');
+        showToast(msg || 'Store key copied to clipboard');
       });
     }
 
@@ -1975,7 +2069,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
         : '<strong>Store Key stays unchanged:</strong> Updating Store Name, catalog URL, merchant contact, or allowed domains applies immediately without changing your storefront <code>CARTBRIDGE_STORE_KEY</code>.';
 
       document.getElementById('editShopifyDomainGroup').style.display = isShopify ? '' : 'none';
-      document.getElementById('editCallbackGroup').style.display = isShopify ? '' : 'none';
+      document.getElementById('editCallbackGroup').style.display = '';
       document.getElementById('editShopifySecretsGroup').style.display = isShopify ? '' : 'none';
       document.getElementById('edit_shopify_domain').required = isShopify;
 
@@ -1984,6 +2078,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       document.getElementById('edit_user_name').value = (store.user_name && store.user_name !== 'N/A') ? store.user_name : '';
       document.getElementById('edit_user_email').value = (store.user_email && store.user_email !== 'N/A') ? store.user_email : '';
       document.getElementById('edit_user_phone').value = (store.user_phone && store.user_phone !== 'N/A') ? store.user_phone : '';
+      document.getElementById('edit_callback_base').value = store.public_server_url || currentGlobalServerUrl || currentRequestOrigin || '';
       document.getElementById('edit_source_url').value = store.source_url || '';
       const primaryShopLower = (store.shopify_domain || '').toLowerCase();
       document.getElementById('edit_allowed_domains').value = Array.isArray(store.allowed_domains)
@@ -2019,17 +2114,22 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
           throw new Error("Invalid token format: Shopify Admin API Access Tokens must start with 'shpat_'.");
         }
         const secretVal = isShopify ? document.getElementById('edit_webhook_secret').value.trim() : '';
+        const publicUrlVal = validatePublicServerUrlInput(
+          document.getElementById('edit_callback_base').value,
+          { allowEmpty: true }
+        );
         const payload = {
           store_name: document.getElementById('edit_store_name').value.trim(),
           user_name: document.getElementById('edit_user_name').value.trim(),
           user_email: document.getElementById('edit_user_email').value.trim(),
           user_phone: document.getElementById('edit_user_phone').value.trim(),
           source_url: document.getElementById('edit_source_url').value.trim(),
-          allowed_domains: document.getElementById('edit_allowed_domains').value.trim()
+          allowed_domains: document.getElementById('edit_allowed_domains').value.trim(),
+          public_server_url: publicUrlVal,
+          callback_base_url: publicUrlVal
         };
         if (isShopify) {
           payload.shopify_domain = document.getElementById('edit_shopify_domain').value.trim();
-          payload.callback_base_url = document.getElementById('edit_callback_base').value.trim();
           if (tokenVal) payload.shopify_token = tokenVal;
           if (secretVal) payload.webhook_secret = secretVal;
         }
@@ -2159,6 +2259,69 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
 
     syncSetupPlatformFields();
 
+    // Global Public CartBridge Server URL Settings Form
+    const serverUrlForm = document.getElementById('serverUrlConfigForm');
+    if (serverUrlForm) {
+      serverUrlForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const saveBtn = document.getElementById('saveServerUrlBtn');
+        const errBox = document.getElementById('serverUrlErrorBox');
+        const resBox = document.getElementById('serverUrlResultBox');
+        errBox.textContent = '';
+        errBox.className = 'edit-error-box';
+        resBox.className = 'setup-result';
+        resBox.innerHTML = '';
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'Validating & saving...';
+
+        try {
+          const cleanUrl = validatePublicServerUrlInput(
+            document.getElementById('global_public_server_url').value,
+            { allowEmpty: false }
+          );
+          const applyToAll = Boolean(document.getElementById('apply_url_to_all_stores').checked);
+
+          const res = await fetch('/api/admin/settings/server-url', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              public_server_url: cleanUrl,
+              apply_to_all_stores: applyToAll
+            })
+          });
+          const json = await res.json();
+          if (!res.ok || json.status !== 'success') {
+            throw new Error(json.message || 'Failed to update Public CartBridge Server URL');
+          }
+
+          const d = json.data || {};
+          syncServerUrlDisplays(d.public_server_url || cleanUrl, true);
+          await loadStores();
+
+          const whWarnings = Array.isArray(d.shopify_webhook_warnings) ? d.shopify_webhook_warnings : [];
+          const warnHtml = (d.schema_migration_required || whWarnings.length > 0)
+            ? '<div class="setup-warn-box">' +
+                (d.schema_migration_required ? '<div><strong>Database note:</strong> Run the latest <code>schema.sql</code> migration in Supabase SQL Editor so global <code>app_settings</code> persists cleanly.</div>' : '') +
+                (whWarnings.length > 0 ? '<div><strong>Shopify webhook sync notes:</strong> ' + escapeHtml(whWarnings.join('; ')) + '</div>' : '') +
+              '</div>'
+            : '';
+
+          resBox.className = 'setup-result ok';
+          resBox.innerHTML =
+            '<div style="font-weight: 600; color: #065f46; margin-bottom: 4px;">Public CartBridge Server URL updated</div>' +
+            '<div style="font-size: 12px; color: #047857;">Active URL: <strong>' + escapeHtml(d.public_server_url) + '</strong> &bull; Stores updated: ' + escapeHtml(String(d.stores_updated ?? 0)) + ' &bull; Shopify webhooks synced: ' + escapeHtml(String(d.shopify_webhooks_synced ?? 0)) + '</div>' +
+            warnHtml;
+          showToast('Public CartBridge Server URL saved');
+        } catch (err) {
+          errBox.textContent = err.message;
+          errBox.className = 'edit-error-box active';
+        } finally {
+          saveBtn.disabled = false;
+          saveBtn.textContent = 'Save Public Server URL';
+        }
+      });
+    }
+
     // Integrated Setup Form Submit
     const setupForm = document.getElementById('adminSetupForm');
     const setupBtn = document.getElementById('setupSubmitBtn');
@@ -2181,19 +2344,25 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
           throw new Error("Invalid token format: Shopify Admin API Access Tokens must start with 'shpat_'. It looks like you entered the App API Key or Client ID instead.");
         }
 
+        const publicServerUrl = validatePublicServerUrlInput(
+          document.getElementById('setup_callback_base').value,
+          { allowEmpty: true }
+        );
+
         const payload = {
           platform,
           store_name: document.getElementById('setup_store_name').value.trim(),
           user_name: document.getElementById('setup_user_name').value.trim(),
           user_email: document.getElementById('setup_user_email').value.trim(),
           source_url: document.getElementById('setup_source_url').value.trim(),
-          allowed_domains: document.getElementById('setup_allowed_domains').value.trim()
+          allowed_domains: document.getElementById('setup_allowed_domains').value.trim(),
+          public_server_url: publicServerUrl,
+          callback_base_url: publicServerUrl
         };
         if (isShopify) {
           payload.shopify_store = document.getElementById('setup_shopify_store').value.trim();
           payload.shopify_token = tokenVal;
           payload.webhook_secret = document.getElementById('setup_webhook_secret').value.trim();
-          payload.callback_base_url = document.getElementById('setup_callback_base').value.trim();
         }
 
         const res = await fetch('/api/admin/setup/store-key', {
@@ -2208,6 +2377,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
         }
 
         const d = json.data;
+        const resolvedServerUrl = d.public_server_url || currentGlobalServerUrl || currentRequestOrigin || '';
         const missingScopes = isShopify && Array.isArray(d.missing_scopes) ? d.missing_scopes : [];
         const missingHtml = missingScopes.length > 0
           ? '<div class="setup-warn-box"><strong>Missing Required Shopify Scopes:</strong> ' +
@@ -2218,13 +2388,27 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
 
         const headerHtml = isShopify
           ? '<div style="font-weight: 600; color: #065f46; margin-bottom: 6px;">Connected to ' + escapeHtml(d.shopify_shop_name) + ' (' + escapeHtml(d.shopify_currency) + ')</div>' +
-            '<div style="font-size: 12px; color: #047857; margin-bottom: 12px;">Source Catalog: ' + escapeHtml(d.source_store || d.source_url) + ' &bull; Domain Lock: ' + escapeHtml(d.shopify_domain || d.shopify_shop_name) + ' &bull; Webhook: ' + escapeHtml(d.webhook_status || 'unknown') + '</div>'
+            '<div style="font-size: 12px; color: #047857; margin-bottom: 12px;">Source Catalog: ' + escapeHtml(d.source_store || d.source_url) + ' &bull; Domain Lock: ' + escapeHtml(d.shopify_domain || d.shopify_shop_name) + ' &bull; Webhook: ' + escapeHtml(d.webhook_status || 'unknown') + ' &bull; Server URL: ' + escapeHtml(resolvedServerUrl || 'Auto') + '</div>'
           : '<div style="font-weight: 600; color: #065f46; margin-bottom: 6px;">Registered ' + escapeHtml(formatPlatformLabel(d.platform || platform)) + ' Store: ' + escapeHtml(d.store_name || payload.store_name) + '</div>' +
-            '<div style="font-size: 12px; color: #047857; margin-bottom: 12px;">Store ID: ' + escapeHtml(d.store_id || d.shopify_store) + ' &bull; Categories Verified: ' + escapeHtml(String(d.categories_found ?? 0)) + ' &bull; Shopify Domain: Not Required</div>';
+            '<div style="font-size: 12px; color: #047857; margin-bottom: 12px;">Store ID: ' + escapeHtml(d.store_id || d.shopify_store) + ' &bull; Categories Verified: ' + escapeHtml(String(d.categories_found ?? 0)) + ' &bull; Server URL: ' + escapeHtml(resolvedServerUrl || 'Auto') + '</div>';
 
-        const envHintHtml = platform === 'custom'
-          ? '<div style="font-size: 11px; color: #065f46; margin-top: 10px;">Set <code>CARTBRIDGE_STORE_KEY</code> and <code>NEXT_PUBLIC_CARTBRIDGE_API_BASE_URL</code> in your Next.js <code>.env</code> (no <code>CARTBRIDGE_SHOP_DOMAIN</code> needed).</div>'
-          : '';
+        let integrationHtml = '';
+        let copyEnvBtnHtml = '';
+        if (platform === 'custom') {
+          integrationHtml =
+            '<div style="font-size: 12px; font-weight: 500; color: #065f46; margin-top: 12px;">Next.js Integration (.env):</div>' +
+            '<pre class="token-display" id="generatedIntegrationOut" style="white-space: pre-wrap; margin-top: 6px;"></pre>';
+          copyEnvBtnHtml = '<button type="button" class="btn-secondary" id="copyEnvSnippetBtn">Copy .env Config</button>';
+        } else if (platform === 'wordpress') {
+          integrationHtml =
+            '<div style="font-size: 12px; font-weight: 500; color: #065f46; margin-top: 12px;">WordPress Integration Snippet:</div>' +
+            '<pre class="token-display" id="generatedIntegrationOut" style="white-space: pre-wrap; margin-top: 6px;"></pre>';
+          copyEnvBtnHtml = '<button type="button" class="btn-secondary" id="copyEnvSnippetBtn">Copy WP Snippet</button>';
+        } else if (resolvedServerUrl) {
+          integrationHtml =
+            '<div style="font-size: 12px; font-weight: 500; color: #065f46; margin-top: 12px;">Shopify SDK &amp; Webhook Server URL:</div>' +
+            '<pre class="token-display" id="generatedIntegrationOut" style="white-space: pre-wrap; margin-top: 6px;"></pre>';
+        }
 
         setupBox.className = 'setup-result ok';
         setupBox.innerHTML =
@@ -2232,13 +2416,36 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
           missingHtml +
           '<div style="font-size: 12px; font-weight: 500; color: #065f46; margin-bottom: 4px;">Store Key:</div>' +
           '<div class="token-display" id="generatedKeyOut"></div>' +
-          envHintHtml +
+          integrationHtml +
           '<div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px;">' +
             '<button type="button" class="btn-secondary" data-key="' + escapeHtml(d.store_key) + '" onclick="copyText(this.dataset.key)">Copy Store Key</button>' +
+            copyEnvBtnHtml +
             '<button type="button" class="btn-primary" data-tab="stores" onclick="switchTab(this.dataset.tab)">Go to Stores List</button>' +
           '</div>';
 
         document.getElementById('generatedKeyOut').textContent = d.store_key;
+        const integEl = document.getElementById('generatedIntegrationOut');
+        if (integEl) {
+          const lines = [];
+          if (platform === 'custom') {
+            lines.push('CARTBRIDGE_API_URL=' + resolvedServerUrl);
+            lines.push('NEXT_PUBLIC_CARTBRIDGE_API_BASE_URL=' + resolvedServerUrl);
+            lines.push('CARTBRIDGE_STORE_KEY=' + d.store_key);
+          } else if (platform === 'wordpress') {
+            lines.push('API Base URL: ' + resolvedServerUrl);
+            lines.push('<script src="' + resolvedServerUrl + '/sdk/cartbridge.min.js">' + '<' + '/script>');
+          } else {
+            lines.push('Public Server URL: ' + resolvedServerUrl);
+            lines.push('SDK URL: ' + resolvedServerUrl + '/sdk/cartbridge.min.js');
+            if (d.webhook_address) lines.push('Webhook URL: ' + d.webhook_address);
+          }
+          const snippetText = lines.join('\\n');
+          integEl.textContent = snippetText;
+          const copyIntegBtn = document.getElementById('copyEnvSnippetBtn');
+          if (copyIntegBtn) {
+            copyIntegBtn.addEventListener('click', () => copyText(snippetText, 'Integration snippet copied to clipboard'));
+          }
+        }
         showToast(missingScopes.length > 0 ? 'Store saved with missing scopes warning' : 'Store successfully registered');
         loadStats();
         loadStores();

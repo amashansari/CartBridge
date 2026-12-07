@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS public.stores (
     store_name TEXT NOT NULL,
     shopify_domain TEXT UNIQUE NOT NULL,
     source_url TEXT NOT NULL,
+    public_server_url TEXT NOT NULL DEFAULT '',
     store_key TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'enabled' CHECK (status IN ('enabled', 'disabled')),
     details JSONB DEFAULT '{}'::jsonb,
@@ -42,6 +43,9 @@ CREATE TABLE IF NOT EXISTS public.stores (
 -- Backward-compatible migration for existing databases
 ALTER TABLE public.stores
     ADD COLUMN IF NOT EXISTS platform TEXT NOT NULL DEFAULT 'shopify';
+
+ALTER TABLE public.stores
+    ADD COLUMN IF NOT EXISTS public_server_url TEXT NOT NULL DEFAULT '';
 
 DO $$
 BEGIN
@@ -62,6 +66,13 @@ CREATE TABLE IF NOT EXISTS public.revoked_keys (
     revoked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- 5. Application Settings Table (Persisted Global Configuration e.g. Public CartBridge Server URL)
+CREATE TABLE IF NOT EXISTS public.app_settings (
+    key TEXT PRIMARY KEY,
+    value JSONB NOT NULL DEFAULT '{}'::jsonb,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 -- Indexes for performance
 CREATE INDEX IF NOT EXISTS idx_stores_shopify_domain ON public.stores (shopify_domain);
 CREATE INDEX IF NOT EXISTS idx_stores_platform ON public.stores (platform);
@@ -75,6 +86,7 @@ ALTER TABLE public.admins ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.stores ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.revoked_keys ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.app_settings ENABLE ROW LEVEL SECURITY;
 
 -- Service Role policies (allows full access to our backend using the secret service_role key)
 DROP POLICY IF EXISTS "Service role full access on admins" ON public.admins;
@@ -88,6 +100,9 @@ CREATE POLICY "Service role full access on stores" ON public.stores FOR ALL USIN
 
 DROP POLICY IF EXISTS "Service role full access on revoked_keys" ON public.revoked_keys;
 CREATE POLICY "Service role full access on revoked_keys" ON public.revoked_keys FOR ALL USING (true);
+
+DROP POLICY IF EXISTS "Service role full access on app_settings" ON public.app_settings;
+CREATE POLICY "Service role full access on app_settings" ON public.app_settings FOR ALL USING (true);
 
 -- Explicitly Grant Privileges to Supabase API Roles (service_role, anon, authenticated)
 GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;

@@ -14,7 +14,14 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { URL } = require('url');
-const { normalizePlatform } = require('./store_key');
+const { normalizePlatform, normalizePublicServerUrl } = require('./store_key');
+
+const supabaseHttpsAgent = new https.Agent({
+    keepAlive: true,
+    keepAliveMsecs: 15000,
+    maxSockets: 24,
+    maxFreeSockets: 8
+});
 
 // Environment configurations (loads local .env if not already present in process.env)
 try {
@@ -54,7 +61,8 @@ let localDbState = {
     admins: [],
     users: [],
     stores: [],
-    revoked_keys: []
+    revoked_keys: [],
+    app_settings: {}
 };
 
 function ensureLocalDb() {
@@ -103,7 +111,12 @@ function supabaseRequest(endpointPath, options = {}) {
             ...(options.headers || {})
         };
 
-        const req = https.request(fullUrl, { method, headers, timeout: 8000 }, (res) => {
+        const req = https.request(fullUrl, {
+            method,
+            headers,
+            agent: supabaseHttpsAgent,
+            timeout: 8000
+        }, (res) => {
             let data = '';
             res.on('data', chunk => data += chunk);
             res.on('end', () => {
@@ -137,10 +150,42 @@ function supabaseRequest(endpointPath, options = {}) {
 }
 
 let supabasePlatformColumnSupported = null;
-function isMissingPlatformColumnError(err) {
+let supabasePublicServerUrlColumnSupported = null;
+let supabaseAppSettingsSupported = null;
+
+function isMissingStoreColumnError(err, columnName) {
     const code = err?.details?.code || '';
     const msg = String(err?.message || err?.details?.message || '').toLowerCase();
-    return (code === 'PGRST204' || msg.includes('column') || msg.includes('schema cache')) && msg.includes('platform');
+    return (code === 'PGRST204' || msg.includes('column') || msg.includes('schema cache')) && msg.includes(columnName);
+}
+
+function isMissingAppSettingsTableError(err) {
+    const code = String(err?.details?.code || '').toUpperCase();
+    const msg = String(err?.message || err?.details?.message || '').toLowerCase();
+    return err?.status === 404 || code === 'PGRST205' || code === '42P01' || (msg.includes('app_settings') && (msg.includes('does not exist') || msg.includes('schema cache') || msg.includes('not found')));
+}
+
+function tryNormalizePublicServerUrl(input) {
+    try {
+        return normalizePublicServerUrl(input, { allowEmpty: true });
+    } catch {
+        return '';
+    }
+}
+
+function getEnvDefaultPublicServerUrl() {
+    return tryNormalizePublicServerUrl(process.env.PUBLIC_CARTBRIDGE_SERVER_URL || process.env.PUBLIC_SERVER_URL || '');
+}
+
+const SETTINGS_CACHE_TTL_MS = 60 * 1000;
+let publicServerUrlCache = { value: '', loaded: false, checkedAt: 0 };
+let publicServerUrlInFlight = null;
+
+function getCachedPublicServerUrl() {
+    if (publicServerUrlCache.loaded) {
+        return publicServerUrlCache.value || getEnvDefaultPublicServerUrl();
+    }
+    return tryNormalizePublicServerUrl(localDbState.app_settings?.public_server_url || '') || getEnvDefaultPublicServerUrl();
 }
 
 async function supabaseStoreMutation(endpointPath, method, body) {
@@ -148,39 +193,63 @@ async function supabaseStoreMutation(endpointPath, method, body) {
     if (supabasePlatformColumnSupported === false) {
         delete payload.platform;
     }
-    try {
-        const res = await supabaseRequest(endpointPath, { method, body: payload });
-        if ('platform' in payload) {
-            supabasePlatformColumnSupported = true;
-        }
-        return res;
-    } catch (e) {
-        if ('platform' in payload && isMissingPlatformColumnError(e)) {
-            supabasePlatformColumnSupported = false;
-            delete payload.platform;
-            return await supabaseRequest(endpointPath, { method, body: payload });
-        }
-        throw e;
+    if (supabasePublicServerUrlColumnSupported === false) {
+        delete payload.public_server_url;
     }
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+            const res = await supabaseRequest(endpointPath, { method, body: payload });
+            if ('platform' in payload) supabasePlatformColumnSupported = true;
+            if ('public_server_url' in payload) supabasePublicServerUrlColumnSupported = true;
+            return res;
+        } catch (e) {
+            let retried = false;
+            if ('platform' in payload && isMissingStoreColumnError(e, 'platform')) {
+                supabasePlatformColumnSupported = false;
+                delete payload.platform;
+                retried = true;
+            }
+            if ('public_server_url' in payload && isMissingStoreColumnError(e, 'public_server_url')) {
+                supabasePublicServerUrlColumnSupported = false;
+                delete payload.public_server_url;
+                retried = true;
+            }
+            if (!retried) throw e;
+        }
+    }
+    return await supabaseRequest(endpointPath, { method, body: payload });
 }
 
 async function fetchStoreForAccess(filterExpr) {
-    const cols = supabasePlatformColumnSupported === false
-        ? 'status,shopify_domain,source_url,details'
-        : 'status,shopify_domain,source_url,details,platform';
-    try {
-        const res = await supabaseRequest(`stores?${filterExpr}&select=${cols}&limit=1`);
-        if (supabasePlatformColumnSupported !== false) {
-            supabasePlatformColumnSupported = true;
+    const buildCols = () => {
+        const cols = ['status', 'shopify_domain', 'source_url', 'details'];
+        if (supabasePlatformColumnSupported !== false) cols.push('platform');
+        if (supabasePublicServerUrlColumnSupported !== false) cols.push('public_server_url');
+        return cols.join(',');
+    };
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const cols = buildCols();
+        try {
+            const res = await supabaseRequest(`stores?${filterExpr}&select=${cols}&limit=1`);
+            if (cols.includes('platform')) supabasePlatformColumnSupported = true;
+            if (cols.includes('public_server_url')) supabasePublicServerUrlColumnSupported = true;
+            return res;
+        } catch (e) {
+            let retried = false;
+            if (cols.includes('platform') && isMissingStoreColumnError(e, 'platform')) {
+                supabasePlatformColumnSupported = false;
+                retried = true;
+            }
+            if (cols.includes('public_server_url') && isMissingStoreColumnError(e, 'public_server_url')) {
+                supabasePublicServerUrlColumnSupported = false;
+                retried = true;
+            }
+            if (!retried) throw e;
         }
-        return res;
-    } catch (e) {
-        if (isMissingPlatformColumnError(e)) {
-            supabasePlatformColumnSupported = false;
-            return await supabaseRequest(`stores?${filterExpr}&select=status,shopify_domain,source_url,details&limit=1`);
-        }
-        throw e;
     }
+    return await supabaseRequest(`stores?${filterExpr}&select=status,shopify_domain,source_url,details&limit=1`);
 }
 
 /**
@@ -228,6 +297,8 @@ async function ensureDefaultAdmin() {
             return;
         } catch (e) {
             console.error('[Database] Failed to seed admin in Supabase:', e.message);
+        } finally {
+            await getPublicServerUrl({ forceRefresh: true }).catch(() => {});
         }
     }
 
@@ -246,6 +317,166 @@ async function ensureDefaultAdmin() {
         });
         saveLocalDb();
     }
+    await getPublicServerUrl({ forceRefresh: true }).catch(() => {});
+}
+
+async function getPublicServerUrl({ forceRefresh = false } = {}) {
+    if (!forceRefresh && publicServerUrlCache.loaded && (Date.now() - publicServerUrlCache.checkedAt < SETTINGS_CACHE_TTL_MS)) {
+        return publicServerUrlCache.value || getEnvDefaultPublicServerUrl();
+    }
+
+    if (!forceRefresh && publicServerUrlInFlight) {
+        return publicServerUrlInFlight;
+    }
+
+    const loader = (async () => {
+        const hasSupabase = await isSupabaseAvailable();
+        if (hasSupabase && supabaseAppSettingsSupported !== false) {
+            try {
+                const { data } = await supabaseRequest('app_settings?key=eq.public_server_url&select=value&limit=1');
+                supabaseAppSettingsSupported = true;
+                const rawVal = data?.[0]?.value;
+                const candidate = (rawVal && typeof rawVal === 'object') ? rawVal.url : rawVal;
+                const clean = tryNormalizePublicServerUrl(candidate || '');
+                publicServerUrlCache = { value: clean, loaded: true, checkedAt: Date.now() };
+                if (clean) {
+                    localDbState.app_settings = localDbState.app_settings || {};
+                    localDbState.app_settings.public_server_url = clean;
+                }
+                return clean || getEnvDefaultPublicServerUrl();
+            } catch (e) {
+                if (isMissingAppSettingsTableError(e)) {
+                    supabaseAppSettingsSupported = false;
+                    console.warn('[Database] app_settings table not detected (run schema.sql to persist global settings in Supabase).');
+                } else {
+                    console.error('[Database] getPublicServerUrl Supabase error:', e.message);
+                }
+            }
+        }
+
+        const memClean = tryNormalizePublicServerUrl(localDbState.app_settings?.public_server_url || '');
+        publicServerUrlCache = { value: memClean, loaded: true, checkedAt: Date.now() };
+        return memClean || getEnvDefaultPublicServerUrl();
+    })().finally(() => {
+        if (publicServerUrlInFlight === loader) {
+            publicServerUrlInFlight = null;
+        }
+    });
+
+    if (!forceRefresh) {
+        publicServerUrlInFlight = loader;
+    }
+    return loader;
+}
+
+async function updateAllStoresPublicServerUrl(publicServerUrl) {
+    const cleanUrl = normalizePublicServerUrl(publicServerUrl, { allowEmpty: true });
+    const now = new Date().toISOString();
+    const updatedStores = [];
+    const hasSupabase = await isSupabaseAvailable();
+
+    if (hasSupabase) {
+        const { data } = await supabaseRequest('stores?select=id,platform,shopify_domain,store_name,store_key,status,details');
+        for (const row of (data || [])) {
+            const prevDetails = (row.details && typeof row.details === 'object') ? row.details : {};
+            const nextDetails = {
+                ...prevDetails,
+                public_server_url: cleanUrl
+            };
+            await supabaseStoreMutation(`stores?id=eq.${encodeURIComponent(row.id)}`, 'PATCH', {
+                public_server_url: cleanUrl,
+                details: nextDetails,
+                updated_at: now
+            });
+            updatedStores.push({
+                id: row.id,
+                platform: normalizePlatform(row.platform || prevDetails.platform || 'shopify'),
+                shopify_domain: row.shopify_domain,
+                store_name: row.store_name,
+                store_key: row.store_key,
+                status: row.status,
+                details: nextDetails,
+                public_server_url: cleanUrl
+            });
+        }
+    } else {
+        const db = ensureLocalDb();
+        for (const store of (db.stores || [])) {
+            const prevDetails = (store.details && typeof store.details === 'object') ? store.details : {};
+            store.public_server_url = cleanUrl;
+            store.details = {
+                ...prevDetails,
+                public_server_url: cleanUrl
+            };
+            store.updated_at = now;
+            updatedStores.push({
+                id: store.id,
+                platform: normalizePlatform(store.platform || store.details.platform || 'shopify'),
+                shopify_domain: store.shopify_domain,
+                store_name: store.store_name,
+                store_key: store.store_key,
+                status: store.status,
+                details: store.details,
+                public_server_url: cleanUrl
+            });
+        }
+        saveLocalDb();
+    }
+
+    invalidateStoreStatusCache();
+    return updatedStores;
+}
+
+async function setPublicServerUrl(rawUrl, { applyToAllStores = false } = {}) {
+    const cleanUrl = normalizePublicServerUrl(rawUrl, { allowEmpty: false });
+    const now = new Date().toISOString();
+
+    localDbState.app_settings = localDbState.app_settings || {};
+    localDbState.app_settings.public_server_url = cleanUrl;
+    publicServerUrlCache = { value: cleanUrl, loaded: true, checkedAt: Date.now() };
+
+    const hasSupabase = await isSupabaseAvailable();
+    let persistedInSupabase = false;
+    let schemaMigrationRequired = false;
+
+    if (hasSupabase) {
+        try {
+            const { data: existing } = await supabaseRequest('app_settings?key=eq.public_server_url&select=key&limit=1');
+            if (existing && existing.length > 0) {
+                await supabaseRequest('app_settings?key=eq.public_server_url', {
+                    method: 'PATCH',
+                    body: { value: { url: cleanUrl }, updated_at: now }
+                });
+            } else {
+                await supabaseRequest('app_settings', {
+                    method: 'POST',
+                    body: { key: 'public_server_url', value: { url: cleanUrl }, updated_at: now }
+                });
+            }
+            supabaseAppSettingsSupported = true;
+            persistedInSupabase = true;
+        } catch (e) {
+            if (isMissingAppSettingsTableError(e)) {
+                supabaseAppSettingsSupported = false;
+                schemaMigrationRequired = true;
+                console.warn('[Database] Could not persist global public_server_url to app_settings (run schema.sql migration):', e.message);
+            } else {
+                throw e;
+            }
+        }
+    }
+
+    const updatedStores = applyToAllStores
+        ? await updateAllStoresPublicServerUrl(cleanUrl)
+        : [];
+
+    return {
+        public_server_url: cleanUrl,
+        persisted_in: hasSupabase ? (persistedInSupabase ? 'supabase' : (applyToAllStores ? 'supabase_stores_and_memory' : 'memory')) : 'memory',
+        schema_migration_required: schemaMigrationRequired,
+        stores_updated: updatedStores.length,
+        updated_stores: updatedStores
+    };
 }
 
 /**
@@ -368,6 +599,8 @@ async function isKeyRevoked(storeKey) {
     return false;
 }
 
+const verifyAccessInFlight = new Map();
+
 async function verifyStoreAccess(shopifyDomain, storeKey = '') {
     const clean = canonicalDomain(shopifyDomain);
     const keyHash = hashStoreKey(storeKey);
@@ -395,97 +628,113 @@ async function verifyStoreAccess(shopifyDomain, storeKey = '') {
             active_config_key: cached.active_config_key || '',
             db_shopify_domain: cached.db_shopify_domain || '',
             db_source_url: cached.db_source_url || '',
+            public_server_url: cached.public_server_url || '',
             allowed_domains: cached.allowed_domains || [],
             require_app_proxy_hmac: Boolean(cached.require_app_proxy_hmac)
         };
     }
 
-    if (keyHash && await isKeyRevoked(storeKey)) {
-        const res = {
-            allowed: false,
-            code: 'STORE_KEY_REVOKED',
-            message: 'This store key has been permanently disabled and cannot be used.'
-        };
-        setStatusCache(cacheKey, res);
-        return res;
+    if (verifyAccessInFlight.has(cacheKey)) {
+        return verifyAccessInFlight.get(cacheKey);
     }
 
-    let result = {
-        allowed: true,
-        platform: '',
-        active_config_key: '',
-        db_shopify_domain: '',
-        db_source_url: '',
-        allowed_domains: [],
-        require_app_proxy_hmac: false
-    };
-    let shouldCache = true;
-    const hasSupabase = await isSupabaseAvailable();
-
-    const applyStoreRow = (row) => {
-        if (row.status !== 'enabled') {
-            return {
-                allowed: false,
-                code: 'STORE_DISABLED',
-                message: 'This store has been suspended or disabled by the administrator. Please contact support.'
-            };
-        }
-        const rowDetails = (row.details && typeof row.details === 'object') ? row.details : {};
-        const rowPlatform = normalizePlatform(row.platform || rowDetails.platform || 'shopify');
-        return {
+    const flight = (async () => {
+        let result = {
             allowed: true,
-            platform: rowPlatform,
-            active_config_key: rowDetails.active_config_key || '',
-            db_shopify_domain: row.shopify_domain || '',
-            db_source_url: row.source_url || '',
-            allowed_domains: canonicalDomainList(rowDetails.allowed_domains || []),
-            require_app_proxy_hmac: rowPlatform === 'shopify' ? Boolean(rowDetails.require_app_proxy_hmac) : false
+            platform: '',
+            active_config_key: '',
+            db_shopify_domain: '',
+            db_source_url: '',
+            public_server_url: '',
+            allowed_domains: [],
+            require_app_proxy_hmac: false
         };
-    };
+        let shouldCache = true;
+        const hasSupabase = await isSupabaseAvailable();
 
-    if (hasSupabase) {
-        if (clean || storeKey) {
-            try {
+        const applyStoreRow = (row) => {
+            if (row.status !== 'enabled') {
+                return {
+                    allowed: false,
+                    code: 'STORE_DISABLED',
+                    message: 'This store has been suspended or disabled by the administrator. Please contact support.'
+                };
+            }
+            const rowDetails = (row.details && typeof row.details === 'object') ? row.details : {};
+            const rowPlatform = normalizePlatform(row.platform || rowDetails.platform || 'shopify');
+            const rowPublicUrl = tryNormalizePublicServerUrl(row.public_server_url || rowDetails.public_server_url || '');
+            return {
+                allowed: true,
+                platform: rowPlatform,
+                active_config_key: rowDetails.active_config_key || '',
+                db_shopify_domain: row.shopify_domain || '',
+                db_source_url: row.source_url || '',
+                public_server_url: rowPublicUrl,
+                allowed_domains: canonicalDomainList(rowDetails.allowed_domains || []),
+                require_app_proxy_hmac: rowPlatform === 'shopify' ? Boolean(rowDetails.require_app_proxy_hmac) : false
+            };
+        };
+
+        const loadStoreRow = async () => {
+            if (hasSupabase) {
                 let row = null;
                 if (clean) {
                     const { data } = await fetchStoreForAccess(`shopify_domain=eq.${encodeURIComponent(clean)}`);
                     if (data && data.length > 0) row = data[0];
                 }
-                // Fallback by exact store_key in case Admin updated shopify_domain while preserving store_key
                 if (!row && storeKey && String(storeKey).trim()) {
                     const { data: keyMatch } = await fetchStoreForAccess(`store_key=eq.${encodeURIComponent(String(storeKey).trim())}`);
                     if (keyMatch && keyMatch.length > 0) row = keyMatch[0];
                 }
+                return { row, source: 'supabase' };
+            }
+            const db = ensureLocalDb();
+            let store = clean ? db.stores.find(s => canonicalDomain(s.shopify_domain) === clean) : null;
+            if (!store && storeKey && String(storeKey).trim()) {
+                store = db.stores.find(s => s.store_key === String(storeKey).trim());
+            }
+            return { row: store || null, source: 'memory' };
+        };
 
-                if (row) {
-                    result = applyStoreRow(row);
-                } else if (keyHash) {
-                    result = {
-                        allowed: false,
-                        code: 'STORE_KEY_REVOKED',
-                        message: 'This store has been deleted and its store key is permanently disabled.'
-                    };
-                }
-            } catch (e) {
+        const [revoked, storeLookup] = await Promise.all([
+            keyHash ? isKeyRevoked(storeKey) : Promise.resolve(false),
+            loadStoreRow().catch((e) => {
                 shouldCache = false;
                 console.error('[Database] verifyStoreAccess error:', e.message);
-            }
-        }
-    } else if (clean || storeKey) {
-        const db = ensureLocalDb();
-        let store = clean ? db.stores.find(s => canonicalDomain(s.shopify_domain) === clean) : null;
-        if (!store && storeKey && String(storeKey).trim()) {
-            store = db.stores.find(s => s.store_key === String(storeKey).trim());
-        }
-        if (store) {
-            result = applyStoreRow(store);
-        }
-    }
+                return { row: null, source: 'error' };
+            })
+        ]);
 
-    if (shouldCache) {
-        setStatusCache(cacheKey, result);
-    }
-    return result;
+        if (revoked) {
+            const res = {
+                allowed: false,
+                code: 'STORE_KEY_REVOKED',
+                message: 'This store key has been permanently disabled and cannot be used.'
+            };
+            setStatusCache(cacheKey, res);
+            return res;
+        }
+
+        if (storeLookup.row) {
+            result = applyStoreRow(storeLookup.row);
+        } else if (storeLookup.source === 'supabase' && keyHash) {
+            result = {
+                allowed: false,
+                code: 'STORE_KEY_REVOKED',
+                message: 'This store has been deleted and its store key is permanently disabled.'
+            };
+        }
+
+        if (shouldCache) {
+            setStatusCache(cacheKey, result);
+        }
+        return result;
+    })().finally(() => {
+        verifyAccessInFlight.delete(cacheKey);
+    });
+
+    verifyAccessInFlight.set(cacheKey, flight);
+    return flight;
 }
 
 async function isStoreEnabled(shopifyDomain, storeKey = '') {
@@ -494,8 +743,15 @@ async function isStoreEnabled(shopifyDomain, storeKey = '') {
 }
 
 let registeredHostsCache = { hosts: new Set(), checkedAt: 0 };
+let registeredHostsInFlight = null;
+let statusCacheEpoch = 1;
+
+function getStatusCacheEpoch() {
+    return statusCacheEpoch;
+}
 
 function invalidateStoreStatusCache(shopifyDomain, extraDomain = '', storeKey = '') {
+    statusCacheEpoch++;
     registeredHostsCache = { hosts: new Set(), checkedAt: 0 };
     if (!shopifyDomain && !extraDomain && !storeKey) {
         storeStatusCache.clear();
@@ -538,48 +794,59 @@ async function isHostRegisteredInDb(hostname) {
         return registeredHostsCache.hosts.has(clean);
     }
 
-    const hostSet = new Set();
-    const hasSupabase = await isSupabaseAvailable();
-    if (hasSupabase) {
-        try {
-            const { data } = await supabaseRequest('stores?status=eq.enabled&select=shopify_domain,details');
-            for (const row of (data || [])) {
-                const sd = canonicalDomain(row.shopify_domain);
+    if (!registeredHostsInFlight) {
+        registeredHostsInFlight = (async () => {
+            const hostSet = new Set();
+            const hasSupabase = await isSupabaseAvailable();
+            if (hasSupabase) {
+                try {
+                    const { data } = await supabaseRequest('stores?status=eq.enabled&select=shopify_domain,details');
+                    for (const row of (data || [])) {
+                        const sd = canonicalDomain(row.shopify_domain);
+                        if (sd) hostSet.add(sd);
+                        for (const d of canonicalDomainList(row.details?.allowed_domains || [])) {
+                            hostSet.add(d);
+                        }
+                    }
+                    registeredHostsCache = { hosts: hostSet, checkedAt: Date.now() };
+                    return hostSet;
+                } catch {
+                    return null;
+                }
+            }
+
+            const db = ensureLocalDb();
+            for (const s of (db.stores || [])) {
+                if (s.status !== 'enabled') continue;
+                const sd = canonicalDomain(s.shopify_domain);
                 if (sd) hostSet.add(sd);
-                for (const d of canonicalDomainList(row.details?.allowed_domains || [])) {
+                for (const d of canonicalDomainList(s.details?.allowed_domains || [])) {
                     hostSet.add(d);
                 }
             }
             registeredHostsCache = { hosts: hostSet, checkedAt: Date.now() };
-            return hostSet.has(clean);
-        } catch {
-            return false;
-        }
+            return hostSet;
+        })().finally(() => {
+            registeredHostsInFlight = null;
+        });
     }
 
-    const db = ensureLocalDb();
-    for (const s of (db.stores || [])) {
-        if (s.status !== 'enabled') continue;
-        const sd = canonicalDomain(s.shopify_domain);
-        if (sd) hostSet.add(sd);
-        for (const d of canonicalDomainList(s.details?.allowed_domains || [])) {
-            hostSet.add(d);
-        }
-    }
-    registeredHostsCache = { hosts: hostSet, checkedAt: Date.now() };
-    return hostSet.has(clean);
+    const hostSet = await registeredHostsInFlight;
+    return Boolean(hostSet && hostSet.has(clean));
 }
 
 function formatStoreListRow(s, user = {}) {
     const rawDetails = (s.details && typeof s.details === 'object') ? s.details : {};
     const { active_config_key, ...details } = rawDetails;
     const platform = normalizePlatform(s.platform || details.platform || 'shopify');
+    const publicServerUrl = tryNormalizePublicServerUrl(s.public_server_url || details.public_server_url || '');
     return {
         id: s.id,
         platform,
         store_name: s.store_name,
         shopify_domain: s.shopify_domain,
         source_url: s.source_url,
+        public_server_url: publicServerUrl,
         store_key: s.store_key,
         status: s.status,
         created_at: s.created_at,
@@ -764,7 +1031,7 @@ async function updateStoreDetails(storeId, detailsPatch = {}) {
 /**
  * Updates editable store metadata & encrypted runtime overrides WITHOUT changing `store_key`.
  */
-async function updateStoreInfo(storeId, { platform, store_name, shopify_domain, source_url, user_name, user_email, user_phone, details = {} } = {}) {
+async function updateStoreInfo(storeId, { platform, store_name, shopify_domain, source_url, public_server_url, user_name, user_email, user_phone, details = {} } = {}) {
     const existing = await getStoreById(storeId);
     if (!existing) {
         const err = new Error('Store not found');
@@ -787,6 +1054,9 @@ async function updateStoreInfo(storeId, { platform, store_name, shopify_domain, 
     const nextSourceUrl = source_url !== undefined && String(source_url).trim()
         ? String(source_url).trim()
         : existing.source_url;
+    const nextPublicServerUrl = public_server_url !== undefined
+        ? normalizePublicServerUrl(public_server_url, { allowEmpty: true })
+        : tryNormalizePublicServerUrl(existing.public_server_url || existing.details?.public_server_url || '');
 
     if (nextShopifyDomain && nextShopifyDomain !== canonicalDomain(existing.shopify_domain)) {
         const taken = await isShopifyDomainTakenByOtherStore(nextShopifyDomain, storeId);
@@ -800,7 +1070,8 @@ async function updateStoreInfo(storeId, { platform, store_name, shopify_domain, 
     const mergedDetails = {
         ...((existing.details && typeof existing.details === 'object') ? existing.details : {}),
         ...details,
-        platform: storePlatform
+        platform: storePlatform,
+        public_server_url: nextPublicServerUrl
     };
     if (mergedDetails.allowed_domains !== undefined) {
         mergedDetails.allowed_domains = canonicalDomainList(mergedDetails.allowed_domains);
@@ -861,6 +1132,7 @@ async function updateStoreInfo(storeId, { platform, store_name, shopify_domain, 
             store_name: nextStoreName,
             shopify_domain: nextShopifyDomain,
             source_url: nextSourceUrl,
+            public_server_url: nextPublicServerUrl,
             details: mergedDetails,
             updated_at: new Date().toISOString()
         });
@@ -872,6 +1144,7 @@ async function updateStoreInfo(storeId, { platform, store_name, shopify_domain, 
             store_name: nextStoreName,
             shopify_domain: nextShopifyDomain,
             source_url: nextSourceUrl,
+            public_server_url: nextPublicServerUrl,
             details: mergedDetails
         };
         return formatStoreListRow(updatedRow, linkedUser || {});
@@ -913,6 +1186,7 @@ async function updateStoreInfo(storeId, { platform, store_name, shopify_domain, 
         store.store_name = nextStoreName;
         store.shopify_domain = nextShopifyDomain;
         store.source_url = nextSourceUrl;
+        store.public_server_url = nextPublicServerUrl;
         store.details = mergedDetails;
         store.updated_at = new Date().toISOString();
         saveLocalDb();
@@ -993,12 +1267,17 @@ async function deleteStore(storeId) {
     };
 }
 
-async function saveStoreSetup({ platform, store_name, shopify_domain, source_url, store_key, user_name, user_email, user_phone, details = {} }) {
+async function saveStoreSetup({ platform, store_name, shopify_domain, source_url, public_server_url = '', store_key, user_name, user_email, user_phone, details = {} }) {
     const cleanDomain = canonicalDomain(shopify_domain);
     const storePlatform = normalizePlatform(platform || details?.platform || 'shopify', { strict: Boolean(platform) });
+    const cleanPublicServerUrl = normalizePublicServerUrl(
+        public_server_url !== undefined ? public_server_url : (details?.public_server_url || ''),
+        { allowEmpty: true }
+    );
     const mergedDetails = {
         ...((details && typeof details === 'object') ? details : {}),
-        platform: storePlatform
+        platform: storePlatform,
+        public_server_url: cleanPublicServerUrl
     };
     const hasSupabase = await isSupabaseAvailable();
 
@@ -1033,6 +1312,7 @@ async function saveStoreSetup({ platform, store_name, shopify_domain, source_url
                     platform: storePlatform,
                     store_name,
                     source_url,
+                    public_server_url: cleanPublicServerUrl,
                     store_key,
                     details: mergedDetails,
                     updated_at: new Date().toISOString()
@@ -1045,6 +1325,7 @@ async function saveStoreSetup({ platform, store_name, shopify_domain, source_url
                     store_name,
                     shopify_domain: cleanDomain,
                     source_url,
+                    public_server_url: cleanPublicServerUrl,
                     store_key,
                     status: 'enabled',
                     details: mergedDetails
@@ -1075,6 +1356,7 @@ async function saveStoreSetup({ platform, store_name, shopify_domain, source_url
             store.platform = storePlatform;
             store.store_name = store_name;
             store.source_url = source_url;
+            store.public_server_url = cleanPublicServerUrl;
             store.store_key = store_key;
             store.details = mergedDetails;
             store.updated_at = new Date().toISOString();
@@ -1087,6 +1369,7 @@ async function saveStoreSetup({ platform, store_name, shopify_domain, source_url
                 store_name,
                 shopify_domain: cleanDomain,
                 source_url,
+                public_server_url: cleanPublicServerUrl,
                 store_key,
                 status: 'enabled',
                 details: mergedDetails,
@@ -1100,7 +1383,13 @@ async function saveStoreSetup({ platform, store_name, shopify_domain, source_url
 
     invalidateStoreStatusCache(cleanDomain, '', store_key);
 
-    return { store_id: storeId, platform: storePlatform, domain: cleanDomain, status: 'enabled' };
+    return {
+        store_id: storeId,
+        platform: storePlatform,
+        domain: cleanDomain,
+        public_server_url: cleanPublicServerUrl,
+        status: 'enabled'
+    };
 }
 
 async function getDashboardStats() {
@@ -1149,6 +1438,7 @@ module.exports = {
     isStoreEnabled,
     verifyStoreAccess,
     isKeyRevoked,
+    getStatusCacheEpoch,
     invalidateStoreStatusCache,
     listUsersAndStores,
     formatStoreListRow,
@@ -1159,6 +1449,10 @@ module.exports = {
     deleteStore,
     saveStoreSetup,
     getDashboardStats,
+    getPublicServerUrl,
+    getCachedPublicServerUrl,
+    setPublicServerUrl,
+    updateAllStoresPublicServerUrl,
     canonicalDomain,
     canonicalDomainList,
     isHostRegisteredInDb,

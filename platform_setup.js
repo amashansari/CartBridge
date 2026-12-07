@@ -8,6 +8,7 @@ const { getCategories } = require('./categories');
 const {
     HttpError,
     normalizeUrl,
+    normalizePublicServerUrl,
     normalizeAllowedDomains,
     normalizePlatform,
     generatePlatformStoreId,
@@ -26,7 +27,7 @@ function deriveDisplayName(storeName, sourceUrl) {
 
 async function verifySourceCatalog(sourceUrl) {
     try {
-        const categories = await getCategories(sourceUrl);
+        const categories = await getCategories(sourceUrl, { bypassCache: true });
         return Array.isArray(categories) ? categories : [];
     } catch (err) {
         if (err instanceof HttpError) {
@@ -44,7 +45,9 @@ async function verifyCustomOrWordpressSetup({
     platform,
     store_name = '',
     source_url,
-    allowed_domains = []
+    allowed_domains = [],
+    public_server_url,
+    callback_base_url = ''
 }) {
     const cleanPlatform = normalizePlatform(platform, { strict: true });
     if (cleanPlatform !== 'custom' && cleanPlatform !== 'wordpress') {
@@ -55,6 +58,9 @@ async function verifyCustomOrWordpressSetup({
     if (!cleanSource) {
         throw new HttpError(400, 'source_url is required.');
     }
+
+    const rawServerUrl = public_server_url !== undefined ? public_server_url : callback_base_url;
+    const cleanPublicServerUrl = normalizePublicServerUrl(rawServerUrl, { allowEmpty: true });
 
     const cleanStoreName = deriveDisplayName(store_name, cleanSource);
     const cleanAllowedDomains = normalizeAllowedDomains(allowed_domains || []);
@@ -74,6 +80,7 @@ async function verifyCustomOrWordpressSetup({
         store_id: storeId,
         shopify_store: storeId,
         source_url: cleanSource,
+        public_server_url: cleanPublicServerUrl,
         allowed_domains: cleanAllowedDomains,
         store_key: storeKey,
         store_name: cleanStoreName,
@@ -93,13 +100,21 @@ async function prepareCustomOrWordpressEdit({
     existingStore,
     store_name,
     source_url,
-    allowed_domains
+    allowed_domains,
+    public_server_url,
+    callback_base_url
 }) {
     const rawPlatform = existingStore?.platform || existingStore?.details?.platform || 'custom';
     const cleanPlatform = normalizePlatform(rawPlatform, { strict: true });
     if (cleanPlatform !== 'custom' && cleanPlatform !== 'wordpress') {
         throw new HttpError(400, 'Store platform mismatch for non-Shopify edit.');
     }
+
+    const hasExplicitUrl = public_server_url !== undefined || callback_base_url !== undefined;
+    const rawServerUrl = public_server_url !== undefined ? public_server_url : callback_base_url;
+    const nextPublicServerUrl = hasExplicitUrl
+        ? normalizePublicServerUrl(rawServerUrl, { allowEmpty: true })
+        : normalizePublicServerUrl(existingStore?.public_server_url || existingStore?.details?.public_server_url || '', { allowEmpty: true });
 
     const existingSource = normalizeUrl(existingStore?.source_url || '');
     const nextSource = source_url !== undefined && String(source_url).trim() !== ''
@@ -142,6 +157,7 @@ async function prepareCustomOrWordpressEdit({
         shopify_domain: storeId,
         store_name: nextStoreName,
         source_url: nextSource,
+        public_server_url: nextPublicServerUrl,
         allowed_domains: nextAllowedDomains,
         categories_found: categoriesFound,
         override_key: overrideKey

@@ -7,7 +7,7 @@
  */
 
 const https = require('https');
-const { dynamicApiRequest } = require('./client');
+const { dynamicApiRequest, createTtlCache } = require('./client');
 const { getProductDetail } = require('./product');
 const {
     HttpError,
@@ -16,6 +16,15 @@ const {
     createSessionToken,
     decodeSessionToken
 } = require('./store_key');
+
+const postalHttpsAgent = new https.Agent({
+    keepAlive: true,
+    keepAliveMsecs: 15000,
+    maxSockets: 16,
+    maxFreeSockets: 4
+});
+
+const pincodeCache = createTtlCache({ ttlMs: 24 * 60 * 60 * 1000, maxSize: 1000 });
 
 const CDN_ROOT = 'https://cdn.cartpe.in/';
 const CDN_ORDER_THUMB = 'https://cdn.cartpe.in/images/gallery_sm/';
@@ -87,7 +96,7 @@ function buildSessionContext({ sessionToken = '', storeUrl = '' } = {}) {
 /**
  * Executes a source store API request with cookie propagation and auto token refresh.
  */
-async function sourceAuthenticatedCall(session, endpoint, payload = {}) {
+async function sourceAuthenticatedCall(session, endpoint, payload = {}, requestOptions = {}) {
     const nextSession = {
         storeUrl: session.storeUrl,
         token: session.token || '',
@@ -105,16 +114,20 @@ async function sourceAuthenticatedCall(session, endpoint, payload = {}) {
         return out;
     };
 
+    const transportOpts = {
+        cookies: nextSession.cookies,
+        bearerToken: nextSession.token || undefined,
+        returnMeta: true,
+        retryable: Boolean(requestOptions.retryable),
+        retryOnNetwork: requestOptions.retryOnNetwork || undefined
+    };
+
     let res = await dynamicApiRequest(
         nextSession.storeUrl,
         endpoint,
         makeBody(nextSession.token),
         false,
-        {
-            cookies: nextSession.cookies,
-            bearerToken: nextSession.token || undefined,
-            returnMeta: true
-        }
+        transportOpts
     );
 
     if (res.setCookies && Object.keys(res.setCookies).length > 0) {
@@ -133,7 +146,7 @@ async function sourceAuthenticatedCall(session, endpoint, payload = {}) {
                 'auth/regenerate-token',
                 { user_id: nextSession.user.user_id, token: nextSession.token },
                 false,
-                { cookies: nextSession.cookies, returnMeta: true }
+                { cookies: nextSession.cookies, returnMeta: true, retryable: true }
             );
             if (regen.setCookies && Object.keys(regen.setCookies).length > 0) {
                 nextSession.cookies = { ...nextSession.cookies, ...regen.setCookies };
@@ -154,7 +167,9 @@ async function sourceAuthenticatedCall(session, endpoint, payload = {}) {
                     {
                         cookies: nextSession.cookies,
                         bearerToken: nextSession.token,
-                        returnMeta: true
+                        returnMeta: true,
+                        retryable: Boolean(requestOptions.retryable),
+                        retryOnNetwork: requestOptions.retryOnNetwork || undefined
                     }
                 );
                 if (res.setCookies && Object.keys(res.setCookies).length > 0) {
@@ -187,7 +202,7 @@ async function sendOtp(session, { mobile_no, resend = 0 }) {
     const call = await sourceAuthenticatedCall(session, 'customer-send-otp', {
         mobile_no: cleanMobile,
         resend: Number(resend) ? 1 : 0
-    });
+    }, { retryOnNetwork: 'pre_send' });
 
     const body = call.data || {};
     const ok = Boolean(body.success ?? body.status);
@@ -220,7 +235,7 @@ async function verifyOtp(session, { mobile_no, otp }) {
     const call = await sourceAuthenticatedCall(session, 'customer-check-otp', {
         mobile_no: cleanMobile,
         otp: cleanOtp
-    });
+    }, { retryOnNetwork: 'pre_send' });
 
     const body = call.data || {};
     const ok = Boolean(body.success ?? body.status);
@@ -256,7 +271,7 @@ async function verifyOtp(session, { mobile_no, otp }) {
  * Fetches live cart items & payment method availability from source store.
  */
 async function getCart(session) {
-    const call = await sourceAuthenticatedCall(session, 'my/cart', {});
+    const call = await sourceAuthenticatedCall(session, 'my/cart', {}, { retryable: true });
     const body = call.data || {};
     if (body.status === false) {
         throw new HttpError(call.status >= 400 ? call.status : 400, body.message || 'Failed to load cart');
@@ -349,7 +364,7 @@ async function addToCart(session, { product_id, slug, size_id, size_name, qty = 
         type: 'add_to_cart',
         size_id: resolvedSizeId || 0,
         color: Number(color) || 0
-    });
+    }, { retryOnNetwork: 'pre_send' });
 
     const body = call.data || {};
     if (!body.status) {
@@ -371,7 +386,7 @@ async function updateCartQty(session, { cart_id, qty }) {
     const call = await sourceAuthenticatedCall(session, 'update-cart-qty', {
         cart_id: Number(cart_id) || cart_id,
         qty: cleanQty
-    });
+    }, { retryable: true });
 
     const body = call.data || {};
     if (!body.status) {
@@ -395,7 +410,7 @@ async function removeCartItem(session, { cart_id }) {
 
     const call = await sourceAuthenticatedCall(session, 'remove-cart', {
         add_to_cart_id: ids
-    });
+    }, { retryable: true });
 
     const body = call.data || {};
     if (!body.status) {
@@ -417,7 +432,7 @@ async function getSavedAddress(session) {
     if (!session.isAuthenticated) {
         throw new HttpError(401, 'Please log in with OTP first.');
     }
-    const call = await sourceAuthenticatedCall(session, 'get-address', {});
+    const call = await sourceAuthenticatedCall(session, 'get-address', {}, { retryable: true });
     const body = call.data || {};
     if (!body.status) {
         return { address: null, mobile_no: session.user?.mobile_no || '', session_token: call.session_token };
@@ -447,7 +462,7 @@ function fetchPublicPostalPincode(cleanPin) {
     return new Promise((resolve) => {
         const req = https.get(
             `https://api.postalpincode.in/pincode/${cleanPin}`,
-            { timeout: 3500 },
+            { agent: postalHttpsAgent, timeout: 3500 },
             (res) => {
                 let raw = '';
                 res.on('data', chunk => { raw += chunk; });
@@ -483,23 +498,40 @@ async function lookupPincode(storeUrl, pincode, session = null) {
     const cleanPin = String(pincode || '').replace(/\D/g, '');
     if (!/^\d{6}$/.test(cleanPin)) return null;
 
-    if (session?.token) {
-        try {
-            const call = await sourceAuthenticatedCall(session, 'get-geo-location', { pincode: cleanPin });
-            const d = call.data?.data;
-            if (call.data?.status && d) {
-                const city = String(d.city || d.city_name || d.district || '').trim();
-                const state = String(d.state || d.state_name || '').trim();
-                if (city || state) {
-                    return { city, state };
-                }
-            }
-        } catch {
-            // Fall through to public postal lookup
-        }
+    const cached = pincodeCache.entries.get(cleanPin);
+    if (cached && (Date.now() - cached.at < 24 * 60 * 60 * 1000)) {
+        return cached.value;
     }
 
-    return await fetchPublicPostalPincode(cleanPin);
+    const resolveUncached = async () => {
+        if (session?.token) {
+            try {
+                const call = await sourceAuthenticatedCall(session, 'get-geo-location', { pincode: cleanPin }, { retryable: true });
+                const d = call.data?.data;
+                if (call.data?.status && d) {
+                    const city = String(d.city || d.city_name || d.district || '').trim();
+                    const state = String(d.state || d.state_name || '').trim();
+                    if (city || state) {
+                        return { city, state };
+                    }
+                }
+            } catch {
+                // Fall through to public postal lookup
+            }
+        }
+        return await fetchPublicPostalPincode(cleanPin);
+    };
+
+    const result = await resolveUncached();
+    // Avoid caching empty nulls so transient postal API blips recover on next try
+    if (result && (result.city || result.state)) {
+        if (pincodeCache.entries.size >= 1000) {
+            const oldestKey = pincodeCache.entries.keys().next().value;
+            pincodeCache.entries.delete(oldestKey);
+        }
+        pincodeCache.entries.set(cleanPin, { value: result, at: Date.now() });
+    }
+    return result;
 }
 
 /**
@@ -513,7 +545,7 @@ async function getPastOrders(session, { page = 1, orderBy = 'desc' } = {}) {
     const call = await sourceAuthenticatedCall(session, 'my-order', {
         page: Math.max(1, parseInt(page, 10) || 1),
         orderBy: orderBy === 'asc' ? 'asc' : 'desc'
-    });
+    }, { retryable: true });
 
     const body = call.data || {};
     if (call.status === 401) {
@@ -578,7 +610,7 @@ async function cancelOrder(session, { order_id }) {
     const call = await sourceAuthenticatedCall(session, 'order/cancel', {
         order_id,
         flag: 2
-    });
+    }, { retryOnNetwork: 'pre_send' });
     const body = call.data || {};
     if (!body.status) {
         throw new HttpError(400, body.message || 'Unable to cancel this order.');
@@ -653,20 +685,21 @@ async function ensureSourceCartItems(session, expectedItems = []) {
     }
 
     if (current.cart.items.length === 0) {
+        let lastAdded = null;
         for (const item of expectedItems) {
             if (!item.product_id && !item.slug) continue;
             const rawSizeId = Number(item.size_id);
             const resolvedSizeArg = (rawSizeId === 0 && item.size_name) ? null : item.size_id;
-            const added = await addToCart(activeSession, {
+            lastAdded = await addToCart(activeSession, {
                 product_id: item.product_id,
                 slug: item.slug,
                 size_id: resolvedSizeArg,
                 size_name: item.size_name,
                 qty: item.qty || item.quantity || 1
             });
-            activeSession = added.session;
+            activeSession = lastAdded.session;
         }
-        return await getCart(activeSession);
+        return lastAdded || await getCart(activeSession);
     }
 
     return current;
@@ -709,7 +742,9 @@ async function placeSourceOrder(session, { shippingAddress, paymentMode = 'cod',
             dis_amount: Number(coupon.dis_amount) || 0
         };
 
-        const call = await sourceAuthenticatedCall(activeSession, 'store/order/insert', orderPayload);
+        const call = await sourceAuthenticatedCall(activeSession, 'store/order/insert', orderPayload, {
+            retryOnNetwork: 'pre_send'
+        });
         const body = call.data || {};
         if (!body.status) {
             throw new HttpError(400, body.message || body.msg || 'Source store rejected COD order placement.');

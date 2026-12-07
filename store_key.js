@@ -9,6 +9,7 @@
  */
 
 const crypto = require('crypto');
+const { recordCacheHit, recordCacheMiss } = require('./perf_monitor');
 
 const KEY_PREFIX = 'cb_key_v1_';
 const SESSION_PREFIX = 'cb_sess_v1_';
@@ -16,6 +17,9 @@ const SHIPPING_PREFIX = 'cb_ship_v1_';
 const VALID_PLATFORMS = ['shopify', 'custom', 'wordpress'];
 const DEV_FALLBACK_SECRET = 'cartbridge-dev-only-master-key-change-in-render';
 let warnedFallback = false;
+let cachedMasterKey = { secret: '', buf: null, sig: '' };
+const decodedStoreKeyCache = new Map();
+const MAX_DECODED_KEY_CACHE = 256;
 
 function normalizePlatform(input, { strict = false } = {}) {
     if (input === undefined || input === null || String(input).trim() === '') {
@@ -70,7 +74,13 @@ function getMasterKeyBuffer() {
         }
     }
     const secret = configured ? String(process.env.MASTER_KEY).trim() : DEV_FALLBACK_SECRET;
-    return crypto.createHash('sha256').update(secret).digest();
+    if (cachedMasterKey.buf && cachedMasterKey.secret === secret) {
+        return cachedMasterKey.buf;
+    }
+    const buf = crypto.createHash('sha256').update(secret).digest();
+    const sig = buf.subarray(0, 6).toString('hex');
+    cachedMasterKey = { secret, buf, sig };
+    return buf;
 }
 
 function sealToken(prefix, payloadObj) {
@@ -218,6 +228,62 @@ function normalizeUrl(input) {
 }
 
 /**
+ * Validates and normalizes the Public CartBridge Server URL to its clean origin.
+ * Enforces HTTPS and blocks SSRF/internal hosts outside test/local-dev mode.
+ */
+function normalizePublicServerUrl(input, { allowEmpty = true } = {}) {
+    const raw = String(input ?? '').trim();
+    if (!raw) {
+        if (allowEmpty) return '';
+        throw new HttpError(400, 'Public CartBridge Server URL is required. Example: https://cartbridge.yourdomain.com');
+    }
+
+    let u = raw;
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(u)) {
+        if (!/^https?:\/\//i.test(u)) {
+            throw new HttpError(400, 'Public CartBridge Server URL must start with https:// (or http:// in local test mode).');
+        }
+    } else {
+        u = `https://${u}`;
+    }
+
+    let parsed;
+    try {
+        parsed = new URL(u);
+    } catch {
+        throw new HttpError(400, 'Invalid Public CartBridge Server URL. Example: https://cartbridge.yourdomain.com');
+    }
+
+    if (parsed.username || parsed.password) {
+        throw new HttpError(400, 'Public CartBridge Server URL must not include embedded credentials.');
+    }
+
+    if (parsed.search || parsed.hash) {
+        throw new HttpError(400, 'Public CartBridge Server URL must not include query parameters or hash fragments.');
+    }
+
+    const isTestEnv = process.env.NODE_ENV === 'test' || process.env.ALLOW_INSECURE_HTTP === '1';
+
+    if (!isTestEnv && parsed.protocol !== 'https:') {
+        throw new HttpError(400, 'Insecure Public CartBridge Server URL. HTTPS is required. Example: https://cartbridge.yourdomain.com');
+    }
+
+    if (!['https:', 'http:'].includes(parsed.protocol)) {
+        throw new HttpError(400, 'Unsupported Public CartBridge Server URL protocol.');
+    }
+
+    if (!parsed.hostname || (!isTestEnv && !parsed.hostname.includes('.'))) {
+        throw new HttpError(400, 'Invalid Public CartBridge Server URL domain. Example: https://cartbridge.yourdomain.com');
+    }
+
+    if (!isTestEnv && isDisallowedHost(parsed.hostname)) {
+        throw new HttpError(400, 'Forbidden Public CartBridge Server URL. Internal, private, or metadata IP ranges are blocked.');
+    }
+
+    return parsed.origin;
+}
+
+/**
  * Normalizes Shopify store domain formats into `<handle>.myshopify.com` or domain.
  */
 function normalizeShopifyDomain(input) {
@@ -351,14 +417,30 @@ function createStoreKey(config) {
  * Decodes a `cb_key_v1_...` token into platform-aware merchant config.
  */
 function decodeStoreKey(storeKey) {
+    if (!storeKey || typeof storeKey !== 'string') {
+        throw new HttpError(401, 'Invalid or missing store_key. Please reconnect or log in again.');
+    }
+    getMasterKeyBuffer();
+    const cacheKey = `${cachedMasterKey.sig}::${storeKey}`;
+    const cached = decodedStoreKeyCache.get(cacheKey);
+    if (cached) {
+        recordCacheHit('store_key');
+        return {
+            ...cached,
+            allowed_domains: cached.allowed_domains ? [...cached.allowed_domains] : []
+        };
+    }
+    recordCacheMiss('store_key');
+
     const parsed = unsealToken(storeKey, KEY_PREFIX, 'store_key');
     const platform = normalizePlatform(parsed?.p || 'shopify');
 
+    let decoded;
     if (platform === 'custom' || platform === 'wordpress') {
         if (!parsed?.s || !parsed?.id) {
             throw new HttpError(400, 'Incomplete store_key payload');
         }
-        return {
+        decoded = {
             platform,
             store_id: String(parsed.id),
             source_url: parsed.s,
@@ -367,20 +449,30 @@ function decodeStoreKey(storeKey) {
             webhook_secret: '',
             allowed_domains: normalizeAllowedDomains(parsed.a || [])
         };
+    } else {
+        if (!parsed?.s || !parsed?.d || !parsed?.t) {
+            throw new HttpError(400, 'Incomplete store_key payload');
+        }
+        decoded = {
+            platform: 'shopify',
+            store_id: '',
+            source_url: parsed.s,
+            shopify_store: parsed.d,
+            shopify_token: parsed.t,
+            webhook_secret: parsed.w || '',
+            allowed_domains: normalizeAllowedDomains(parsed.a || [], parsed.d)
+        };
     }
 
-    if (!parsed?.s || !parsed?.d || !parsed?.t) {
-        throw new HttpError(400, 'Incomplete store_key payload');
+    if (decodedStoreKeyCache.size >= MAX_DECODED_KEY_CACHE) {
+        const oldestKey = decodedStoreKeyCache.keys().next().value;
+        decodedStoreKeyCache.delete(oldestKey);
     }
-    return {
-        platform: 'shopify',
-        store_id: '',
-        source_url: parsed.s,
-        shopify_store: parsed.d,
-        shopify_token: parsed.t,
-        webhook_secret: parsed.w || '',
-        allowed_domains: normalizeAllowedDomains(parsed.a || [], parsed.d)
-    };
+    decodedStoreKeyCache.set(cacheKey, {
+        ...decoded,
+        allowed_domains: [...decoded.allowed_domains]
+    });
+    return decoded;
 }
 
 function isShopifyPreviewOrEditorHost(hostname) {
@@ -417,10 +509,11 @@ function verifyDomainBinding({
     callingDomain = '',
     authorizedStore = '',
     allowedDomains = [],
+    allowedSet: precomputedAllowedSet = null,
     requireOrigin = false,
     hasValidProxyHmac = false
 } = {}) {
-    const allowedSet = buildAllowedHostSet(authorizedStore, allowedDomains);
+    const allowedSet = precomputedAllowedSet || buildAllowedHostSet(authorizedStore, allowedDomains);
     if (allowedSet.size === 0) return;
 
     const extractHeaderHost = (headerVal) => {
@@ -638,6 +731,9 @@ function extractRawSessionToken(req, body = {}, query = {}) {
 function applyMerchantAccessOverrides(merchant, access = {}) {
     if (!merchant || !access) return merchant;
     const basePlatform = normalizePlatform(access.platform || merchant.platform || 'shopify');
+    const resolvedPublicUrl = access.public_server_url !== undefined
+        ? (access.public_server_url || merchant.public_server_url || '')
+        : (merchant.public_server_url || '');
 
     if (access.active_config_key) {
         try {
@@ -653,6 +749,7 @@ function applyMerchantAccessOverrides(merchant, access = {}) {
                     platform: effPlatform,
                     store_id: override.store_id || access.db_shopify_domain || merchant.store_id || '',
                     source_url: override.source_url || merchant.source_url,
+                    public_server_url: resolvedPublicUrl,
                     shopify_store: '',
                     shopify_token: '',
                     webhook_secret: '',
@@ -672,6 +769,7 @@ function applyMerchantAccessOverrides(merchant, access = {}) {
                 ...merchant,
                 platform: 'shopify',
                 source_url: override.source_url || merchant.source_url,
+                public_server_url: resolvedPublicUrl,
                 shopify_store: nextShop,
                 shopify_token: override.shopify_token || merchant.shopify_token,
                 webhook_secret: override.webhook_secret !== undefined ? override.webhook_secret : merchant.webhook_secret,
@@ -693,6 +791,7 @@ function applyMerchantAccessOverrides(merchant, access = {}) {
             platform: basePlatform,
             store_id: access.db_shopify_domain || merchant.store_id || '',
             ...(access.db_source_url ? { source_url: normalizeUrl(access.db_source_url) } : {}),
+            public_server_url: resolvedPublicUrl,
             shopify_store: '',
             shopify_token: '',
             allowed_domains: mergedAllowed,
@@ -715,6 +814,7 @@ function applyMerchantAccessOverrides(merchant, access = {}) {
             ...merchant,
             platform: 'shopify',
             ...(access.db_source_url ? { source_url: normalizeUrl(access.db_source_url) } : {}),
+            public_server_url: resolvedPublicUrl,
             shopify_store: nextShop,
             allowed_domains: mergedAllowed,
             require_app_proxy_hmac: Boolean(access.require_app_proxy_hmac)
@@ -723,6 +823,7 @@ function applyMerchantAccessOverrides(merchant, access = {}) {
     return {
         ...merchant,
         platform: 'shopify',
+        public_server_url: resolvedPublicUrl,
         allowed_domains: mergedAllowed,
         require_app_proxy_hmac: Boolean(access.require_app_proxy_hmac)
     };
@@ -740,6 +841,7 @@ module.exports = {
     getMasterKeyBuffer,
     isDisallowedHost,
     normalizeUrl,
+    normalizePublicServerUrl,
     normalizeHostIdentifier,
     normalizeAllowedDomains,
     normalizeShopifyDomain,
