@@ -73,19 +73,26 @@ function resolveOrderImageUrl(img) {
  * Resolves a session context from either an encrypted `cb_sess_v1_...` token or a storeUrl.
  */
 function buildSessionContext({ sessionToken = '', storeUrl = '' } = {}) {
+    const normalizedTargetStore = storeUrl ? normalizeUrl(storeUrl) : '';
     if (sessionToken) {
         const decoded = decodeSessionToken(sessionToken);
-        if (decoded && decoded.isAuthenticated) {
-            return {
-                ...decoded,
-                storeUrl: decoded.storeUrl || normalizeUrl(storeUrl || '')
-            };
+        if (decoded && decoded.storeUrl) {
+            if (!normalizedTargetStore || decoded.storeUrl === normalizedTargetStore) {
+                if (decoded.isAuthenticated) {
+                    return {
+                        ...decoded,
+                        storeUrl: decoded.storeUrl || normalizedTargetStore
+                    };
+                }
+                return decoded;
+            }
+            // Stale session token from a different source_url (e.g. store source_url was updated):
+            // drop the old upstream token/cookies and start a clean guest session on the active store.
         }
-        return decoded;
     }
 
     return {
-        storeUrl: normalizeUrl(storeUrl || process.env.SOURCE_STORE_URL || ''),
+        storeUrl: normalizedTargetStore || normalizeUrl(process.env.SOURCE_STORE_URL || ''),
         token: '',
         user: null,
         cookies: {},
