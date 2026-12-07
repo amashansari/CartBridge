@@ -24,10 +24,11 @@ CREATE TABLE IF NOT EXISTS public.users (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 3. Stores Table (Connected Shopify Stores)
+-- 3. Stores Table (Connected Storefronts across Shopify, Custom Next.js, WordPress)
 CREATE TABLE IF NOT EXISTS public.stores (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID REFERENCES public.users(id) ON DELETE SET NULL,
+    platform TEXT NOT NULL DEFAULT 'shopify' CHECK (platform IN ('shopify', 'custom', 'wordpress')),
     store_name TEXT NOT NULL,
     shopify_domain TEXT UNIQUE NOT NULL,
     source_url TEXT NOT NULL,
@@ -37,6 +38,20 @@ CREATE TABLE IF NOT EXISTS public.stores (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Backward-compatible migration for existing databases
+ALTER TABLE public.stores
+    ADD COLUMN IF NOT EXISTS platform TEXT NOT NULL DEFAULT 'shopify';
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'stores_platform_check'
+    ) THEN
+        ALTER TABLE public.stores
+            ADD CONSTRAINT stores_platform_check CHECK (platform IN ('shopify', 'custom', 'wordpress'));
+    END IF;
+END $$;
 
 -- 4. Revoked Keys Table (Permanently Disabled Store Keys)
 CREATE TABLE IF NOT EXISTS public.revoked_keys (
@@ -49,6 +64,7 @@ CREATE TABLE IF NOT EXISTS public.revoked_keys (
 
 -- Indexes for performance
 CREATE INDEX IF NOT EXISTS idx_stores_shopify_domain ON public.stores (shopify_domain);
+CREATE INDEX IF NOT EXISTS idx_stores_platform ON public.stores (platform);
 CREATE INDEX IF NOT EXISTS idx_stores_status ON public.stores (status);
 CREATE INDEX IF NOT EXISTS idx_stores_user_id ON public.stores (user_id);
 CREATE INDEX IF NOT EXISTS idx_users_email ON public.users (email);

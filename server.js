@@ -48,6 +48,7 @@ const { getProductsByCategory } = require('./category_products');
 const { searchProducts } = require('./search');
 const {
     HttpError,
+    normalizePlatform,
     decodeStoreKey,
     resolveMerchantConfig,
     applyMerchantAccessOverrides,
@@ -81,6 +82,10 @@ const {
     verifyAndPrepareStoreEdit,
     removeShopifyWebhooksBestEffort
 } = require('./shopify_bridge');
+const {
+    verifyCustomOrWordpressSetup,
+    prepareCustomOrWordpressEdit
+} = require('./platform_setup');
 const {
     getPublicMediaBaseUrl,
     sanitizeAndRewritePublicPayload,
@@ -143,9 +148,16 @@ function getCorsOriginForRequest(req, merchant = null, { isAdmin = false, allowP
         return rawOrigin;
     }
 
-    if (merchant && merchant.shopify_store) {
-        const allowedSet = buildAllowedHostSet(merchant.shopify_store, merchant.allowed_domains || []);
-        return allowedSet.has(originHost) ? rawOrigin : '';
+    if (merchant) {
+        const merchantPlatform = normalizePlatform(merchant.platform || 'shopify');
+        if (merchantPlatform === 'shopify' && merchant.shopify_store) {
+            const allowedSet = buildAllowedHostSet(merchant.shopify_store, merchant.allowed_domains || []);
+            return allowedSet.has(originHost) ? rawOrigin : '';
+        }
+        if ((merchantPlatform === 'custom' || merchantPlatform === 'wordpress') && Array.isArray(merchant.allowed_domains) && merchant.allowed_domains.length > 0) {
+            const allowedSet = buildAllowedHostSet('', merchant.allowed_domains);
+            return allowedSet.has(originHost) ? rawOrigin : '';
+        }
     }
 
     if (originHost.endsWith('.myshopify.com')) {
@@ -540,7 +552,10 @@ function sendStorefrontJson(req, res, statusCode, data, merchant = null) {
  */
 async function resolveActiveMerchant(req, query, body = {}, opts = {}) {
     let merchant = resolveMerchantConfig({ query, headers: req.headers, body, deferDomainBinding: true });
-    const targetDomain = merchant.shopify_store || query.shop || req.headers['x-shopify-domain'] || req.headers['x-shopify-shop-domain'] || '';
+    const initialPlatform = normalizePlatform(merchant.platform || 'shopify');
+    const targetDomain = (initialPlatform === 'custom' || initialPlatform === 'wordpress')
+        ? (merchant.store_id || merchant.shopify_store || '')
+        : (merchant.shopify_store || query.shop || req.headers['x-shopify-domain'] || req.headers['x-shopify-shop-domain'] || '');
     if (targetDomain || merchant.store_key) {
         const access = await db.verifyStoreAccess(targetDomain, merchant.store_key);
         if (!access.allowed) {
@@ -557,9 +572,12 @@ async function resolveActiveMerchant(req, query, body = {}, opts = {}) {
         };
     }
 
+    const merchantPlatform = normalizePlatform(merchant.platform || 'shopify');
+    const isShopifyPlatform = merchantPlatform === 'shopify';
     const pathname = opts.pathname || '';
-    const hasProxySignature = query?.signature !== undefined && String(query.signature).trim() !== '';
-    const requireProxyHmac = isSensitiveProxyEndpoint(pathname) &&
+    const hasProxySignature = isShopifyPlatform && query?.signature !== undefined && String(query.signature).trim() !== '';
+    const requireProxyHmac = isShopifyPlatform &&
+        isSensitiveProxyEndpoint(pathname) &&
         (process.env.REQUIRE_APP_PROXY_HMAC === '1' || Boolean(merchant?.require_app_proxy_hmac));
 
     let hasValidProxyHmac = false;
@@ -577,16 +595,28 @@ async function resolveActiveMerchant(req, query, body = {}, opts = {}) {
         hasValidProxyHmac = true;
     }
 
-    if (!opts.skipDomainBinding && merchant.shopify_store) {
-        verifyDomainBinding({
-            headers: req.headers,
-            query,
-            body,
-            authorizedStore: merchant.shopify_store,
-            allowedDomains: merchant.allowed_domains || [],
-            requireOrigin: process.env.REQUIRE_ORIGIN_FOR_STORE_KEY === '1',
-            hasValidProxyHmac
-        });
+    if (!opts.skipDomainBinding) {
+        if (isShopifyPlatform && merchant.shopify_store) {
+            verifyDomainBinding({
+                headers: req.headers,
+                query,
+                body,
+                authorizedStore: merchant.shopify_store,
+                allowedDomains: merchant.allowed_domains || [],
+                requireOrigin: process.env.REQUIRE_ORIGIN_FOR_STORE_KEY === '1',
+                hasValidProxyHmac
+            });
+        } else if ((merchantPlatform === 'custom' || merchantPlatform === 'wordpress') && Array.isArray(merchant.allowed_domains) && merchant.allowed_domains.length > 0) {
+            verifyDomainBinding({
+                headers: req.headers,
+                query,
+                body,
+                authorizedStore: '',
+                allowedDomains: merchant.allowed_domains,
+                requireOrigin: false,
+                hasValidProxyHmac: false
+            });
+        }
     }
 
     return merchant;
@@ -826,6 +856,7 @@ const server = http.createServer(async (req, res) => {
             const result = await db.listUsersAndStores({
                 search: query.q || query.search || '',
                 status: query.status || 'all',
+                platform: query.platform || 'all',
                 page: parseInt(query.page, 10) || 1,
                 limit: parseInt(query.limit, 10) || 50
             });
@@ -855,35 +886,67 @@ const server = http.createServer(async (req, res) => {
                 throw new HttpError(404, 'Store not found');
             }
 
+            const existingPlatform = db.normalizePlatform(existing.platform || existing.details?.platform || 'shopify');
             const proto = req.headers['x-forwarded-proto'] || 'https';
             const host = req.headers.host || '';
             const defaultBase = host ? `${proto}://${host}` : '';
 
-            const prepared = await verifyAndPrepareStoreEdit({
-                existingStore: existing,
-                store_name: body.store_name,
-                shopify_domain: body.shopify_domain !== undefined ? body.shopify_domain : body.shopify_store,
-                source_url: body.source_url,
-                allowed_domains: body.allowed_domains,
-                shopify_token: body.shopify_token,
-                webhook_secret: body.webhook_secret,
-                callback_base_url: body.callback_base_url !== undefined ? body.callback_base_url : defaultBase
-            });
+            let updated;
+            if (existingPlatform === 'custom' || existingPlatform === 'wordpress') {
+                const prepared = await prepareCustomOrWordpressEdit({
+                    existingStore: existing,
+                    store_name: body.store_name,
+                    source_url: body.source_url,
+                    allowed_domains: body.allowed_domains
+                });
 
-            const updated = await db.updateStoreInfo(storeId, {
-                store_name: prepared.store_name,
-                shopify_domain: prepared.shopify_domain,
-                source_url: prepared.source_url,
-                user_name: body.user_name,
-                user_email: body.user_email,
-                user_phone: body.user_phone,
-                details: {
-                    ...prepared.detailsPatch,
-                    ...(body.user_name ? { merchant_name: String(body.user_name).trim() } : {}),
-                    ...(body.user_email ? { merchant_email: String(body.user_email).trim() } : {}),
-                    ...(body.user_phone !== undefined ? { merchant_phone: String(body.user_phone).trim() } : {})
-                }
-            });
+                updated = await db.updateStoreInfo(storeId, {
+                    platform: existingPlatform,
+                    store_name: prepared.store_name,
+                    shopify_domain: prepared.shopify_domain,
+                    source_url: prepared.source_url,
+                    user_name: body.user_name,
+                    user_email: body.user_email,
+                    user_phone: body.user_phone,
+                    details: {
+                        platform: existingPlatform,
+                        allowed_domains: prepared.allowed_domains,
+                        ...(prepared.categories_found !== undefined ? { categories_found: prepared.categories_found } : {}),
+                        ...(prepared.override_key ? { active_config_key: prepared.override_key } : {}),
+                        ...(body.user_name ? { merchant_name: String(body.user_name).trim() } : {}),
+                        ...(body.user_email ? { merchant_email: String(body.user_email).trim() } : {}),
+                        ...(body.user_phone !== undefined ? { merchant_phone: String(body.user_phone).trim() } : {})
+                    }
+                });
+            } else {
+                const prepared = await verifyAndPrepareStoreEdit({
+                    existingStore: existing,
+                    store_name: body.store_name,
+                    shopify_domain: body.shopify_domain !== undefined ? body.shopify_domain : body.shopify_store,
+                    source_url: body.source_url,
+                    allowed_domains: body.allowed_domains,
+                    shopify_token: body.shopify_token,
+                    webhook_secret: body.webhook_secret,
+                    callback_base_url: body.callback_base_url !== undefined ? body.callback_base_url : defaultBase
+                });
+
+                updated = await db.updateStoreInfo(storeId, {
+                    platform: 'shopify',
+                    store_name: prepared.store_name,
+                    shopify_domain: prepared.shopify_domain,
+                    source_url: prepared.source_url,
+                    user_name: body.user_name,
+                    user_email: body.user_email,
+                    user_phone: body.user_phone,
+                    details: {
+                        ...prepared.detailsPatch,
+                        platform: 'shopify',
+                        ...(body.user_name ? { merchant_name: String(body.user_name).trim() } : {}),
+                        ...(body.user_email ? { merchant_email: String(body.user_email).trim() } : {}),
+                        ...(body.user_phone !== undefined ? { merchant_phone: String(body.user_phone).trim() } : {})
+                    }
+                });
+            }
 
             return sendJson(res, 200, { status: 'success', data: updated });
         }
@@ -898,12 +961,15 @@ const server = http.createServer(async (req, res) => {
             if (!existing) {
                 throw new HttpError(404, 'Store not found');
             }
-            await removeShopifyWebhooksBestEffort(existing.store_key, existing.details?.active_config_key || '');
+            const existingPlatform = db.normalizePlatform(existing.platform || existing.details?.platform || 'shopify');
+            if (existingPlatform === 'shopify') {
+                await removeShopifyWebhooksBestEffort(existing.store_key, existing.details?.active_config_key || '');
+            }
             const result = await db.deleteStore(storeId);
             return sendJson(res, 200, { status: 'success', data: result });
         }
 
-        // Admin API: Live Check Shopify Scopes for a Store
+        // Admin API: Live Check Store Capabilities (Shopify Scopes or Source Catalog Reachability)
         const storeScopesMatch = pathname.match(/^\/api\/admin\/stores\/([a-zA-Z0-9_\-]+)\/check-scopes$/);
         if (storeScopesMatch && req.method === 'POST') {
             const admin = requireAdmin(req, res);
@@ -916,6 +982,59 @@ const server = http.createServer(async (req, res) => {
             }
 
             const checkedAt = new Date().toISOString();
+            const storePlatform = db.normalizePlatform(store.platform || store.details?.platform || 'shopify');
+            if (storePlatform === 'custom' || storePlatform === 'wordpress') {
+                try {
+                    const effectiveKey = store.details?.active_config_key || store.store_key;
+                    const config = decodeStoreKey(effectiveKey);
+                    const sourceToVerify = config.source_url || store.source_url;
+                    const categories = await getCategories(sourceToVerify);
+                    await db.updateStoreDetails(storeId, {
+                        categories_found: categories.length,
+                        missing_scopes: [],
+                        granted_scopes: [],
+                        ready_for_checkout: true,
+                        token_error: null,
+                        scopes_checked_at: checkedAt
+                    });
+                    return sendJson(res, 200, {
+                        status: 'success',
+                        data: {
+                            store_id: store.id,
+                            platform: storePlatform,
+                            store_name: store.store_name,
+                            shopify_domain: store.shopify_domain,
+                            valid: true,
+                            categories_found: categories.length,
+                            missing_scopes: [],
+                            granted_scopes: [],
+                            ready_for_checkout: true,
+                            token_error: null,
+                            scopes_checked_at: checkedAt
+                        }
+                    });
+                } catch (err) {
+                    const catalogError = err.message || 'Failed to reach upstream source catalog';
+                    await db.updateStoreDetails(storeId, {
+                        token_error: catalogError,
+                        scopes_checked_at: checkedAt
+                    });
+                    return sendJson(res, 200, {
+                        status: 'success',
+                        data: {
+                            store_id: store.id,
+                            platform: storePlatform,
+                            store_name: store.store_name,
+                            shopify_domain: store.shopify_domain,
+                            valid: false,
+                            missing_scopes: [],
+                            token_error: catalogError,
+                            scopes_checked_at: checkedAt
+                        }
+                    });
+                }
+            }
+
             try {
                 const effectiveKey = store.details?.active_config_key || store.store_key;
                 const config = decodeStoreKey(effectiveKey);
@@ -1007,9 +1126,44 @@ const server = http.createServer(async (req, res) => {
             if (!admin) return;
             checkRateLimit(`admin_setup_${admin.id}`, 20, 60000);
 
+            const platform = db.normalizePlatform(body.platform || 'shopify', { strict: Boolean(body.platform) });
             const proto = req.headers['x-forwarded-proto'] || 'https';
             const host = req.headers.host || '';
             const defaultBase = host ? `${proto}://${host}` : '';
+
+            if (platform === 'custom' || platform === 'wordpress') {
+                const result = await verifyCustomOrWordpressSetup({
+                    platform,
+                    store_name: body.store_name,
+                    source_url: body.source_url,
+                    allowed_domains: body.allowed_domains || []
+                });
+
+                await db.saveStoreSetup({
+                    platform,
+                    store_name: result.store_name,
+                    shopify_domain: result.shopify_store,
+                    source_url: result.source_url,
+                    store_key: result.store_key,
+                    user_name: body.user_name || result.store_name || 'Store Owner',
+                    user_email: body.user_email || '',
+                    user_phone: body.user_phone || null,
+                    details: {
+                        platform,
+                        categories_found: result.categories_found,
+                        allowed_domains: result.allowed_domains || [],
+                        webhook_status: 'not_applicable',
+                        granted_scopes: [],
+                        ready_for_checkout: true,
+                        missing_scopes: [],
+                        token_error: null,
+                        scopes_checked_at: new Date().toISOString()
+                    }
+                });
+
+                return sendJson(res, 200, { status: 'success', data: result });
+            }
+
             const result = await verifyMerchantSetupAndGenerateKey({
                 source_url: body.source_url,
                 shopify_store: body.shopify_store,
@@ -1021,6 +1175,7 @@ const server = http.createServer(async (req, res) => {
 
             // Automatically persist connected store and merchant user in database
             await db.saveStoreSetup({
+                platform: 'shopify',
                 store_name: body.store_name || result.shopify_shop_name || 'Shopify Store',
                 shopify_domain: result.shopify_domain || body.shopify_store,
                 source_url: body.source_url,
@@ -1029,6 +1184,7 @@ const server = http.createServer(async (req, res) => {
                 user_email: body.user_email || '',
                 user_phone: body.user_phone || null,
                 details: {
+                    platform: 'shopify',
                     currency: result.shopify_currency,
                     categories_found: result.categories_found,
                     allowed_domains: result.allowed_domains || [],
@@ -1041,7 +1197,7 @@ const server = http.createServer(async (req, res) => {
                 }
             });
 
-            return sendJson(res, 200, { status: 'success', data: result });
+            return sendJson(res, 200, { status: 'success', data: { platform: 'shopify', ...result } });
         }
 
         // Root Route -> Redirect browser to Admin Panel, or return minimal status for API requests
@@ -1329,6 +1485,9 @@ const server = http.createServer(async (req, res) => {
         // CHECKOUT & ORDER PLACEMENT ROUTES
         // ============================================================
         if (pathname === '/api/checkout/shopify-draft' && req.method === 'POST') {
+            if (activeMerchant && normalizePlatform(activeMerchant.platform || 'shopify') !== 'shopify') {
+                throw new HttpError(400, 'Shopify Draft Checkout is only supported for Shopify stores. Use /api/checkout/order instead.');
+            }
             const { merchant, session } = await resolveShopperAndMerchant(req, query, body, { merchant: activeMerchant });
             const draft = await createShopifyDraftCheckout(merchant, session, {
                 payment_mode: body.payment_mode || 'cod',

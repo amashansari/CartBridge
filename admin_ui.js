@@ -745,6 +745,22 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       line-height: 1.4;
       white-space: nowrap;
     }
+    .platform-badge {
+      display: inline-flex;
+      align-items: center;
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 999px;
+      line-height: 1.4;
+      white-space: nowrap;
+      vertical-align: middle;
+      margin-left: 6px;
+      border: 1px solid transparent;
+    }
+    .platform-shopify { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
+    .platform-custom { background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; }
+    .platform-wordpress { background: #f5f3ff; color: #6d28d9; border-color: #ddd6fe; }
     .setup-warn-box {
       margin-top: 10px;
       margin-bottom: 12px;
@@ -873,7 +889,8 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       color: #334155;
       margin-bottom: 6px;
     }
-    .form-field input {
+    .form-field input,
+    .form-field select {
       width: 100%;
       height: 36px;
       padding: 0 12px;
@@ -885,7 +902,8 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       outline: none;
       transition: border-color 0.15s, box-shadow 0.15s;
     }
-    .form-field input:focus {
+    .form-field input:focus,
+    .form-field select:focus {
       border-color: #0f172a;
       box-shadow: 0 0 0 1px #0f172a;
     }
@@ -1255,7 +1273,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
               <table class="recent-table">
                 <thead>
                   <tr>
-                    <th style="width: 32%;">Store &amp; Shopify Domain</th>
+                    <th style="width: 32%;">Store &amp; Platform</th>
                     <th style="width: 34%;">Source Catalog</th>
                     <th style="width: 16%;">Status</th>
                     <th style="width: 18%;">Connected</th>
@@ -1286,13 +1304,21 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
                 <svg class="search-icon-svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
                 </svg>
-                <input type="text" id="storeSearchInput" placeholder="Search stores, domains, emails..." oninput="handleSearch()" />
+                <input type="text" id="storeSearchInput" placeholder="Search stores, domains, IDs, emails..." oninput="handleSearch()" />
               </div>
 
-              <div class="segmented-control">
-                <button class="seg-btn active" data-filter="all" onclick="setFilter('all')">All</button>
-                <button class="seg-btn" data-filter="enabled" onclick="setFilter('enabled')">Active</button>
-                <button class="seg-btn" data-filter="disabled" onclick="setFilter('disabled')">Disabled</button>
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <select id="platformFilterSelect" onchange="handlePlatformFilter()" style="height: 32px; padding: 0 10px; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; color: #0f172a; outline: none;">
+                  <option value="all">All Platforms</option>
+                  <option value="shopify">Shopify</option>
+                  <option value="custom">Custom (Next.js)</option>
+                  <option value="wordpress">WordPress</option>
+                </select>
+                <div class="segmented-control">
+                  <button class="seg-btn active" data-filter="all" onclick="setFilter('all')">All</button>
+                  <button class="seg-btn" data-filter="enabled" onclick="setFilter('enabled')">Active</button>
+                  <button class="seg-btn" data-filter="disabled" onclick="setFilter('disabled')">Disabled</button>
+                </div>
               </div>
             </div>
 
@@ -1300,7 +1326,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
               <table class="stores-table">
                 <thead>
                   <tr>
-                    <th style="width: 165px;">Store &amp; Domain</th>
+                    <th style="width: 175px;">Store &amp; Platform</th>
                     <th style="width: 145px;">Merchant</th>
                     <th style="width: 150px;">Source Catalog</th>
                     <th style="width: 175px;">Store Key</th>
@@ -1322,13 +1348,23 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
           <div class="panel" style="max-width: 680px; margin: 0 auto;">
             <div class="panel-header">
               <div>
-                <div class="panel-title">Connect Shopify Store</div>
-                <div class="panel-sub">Authenticate credentials, register webhooks, lock domain, and save tenant to database.</div>
+                <div class="panel-title">Connect Store</div>
+                <div class="panel-sub">Select a target platform, validate the upstream source catalog, generate a sealed store key, and save the tenant.</div>
               </div>
             </div>
 
             <div class="form-container">
               <form id="adminSetupForm">
+                <div class="form-field">
+                  <label for="setup_platform">Platform</label>
+                  <select id="setup_platform" onchange="syncSetupPlatformFields()" required>
+                    <option value="shopify">Shopify</option>
+                    <option value="custom">Custom (Next.js)</option>
+                    <option value="wordpress">WordPress</option>
+                  </select>
+                  <div class="field-hint" id="setup_platform_hint">Connect a Shopify theme/App Proxy store, a Custom (Next.js) frontend via CartBridge SDK/BFF, or a WordPress integration.</div>
+                </div>
+
                 <div class="grid-2col">
                   <div class="form-field">
                     <label for="setup_store_name">Store Name</label>
@@ -1342,7 +1378,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
 
                 <div class="form-field">
                   <label for="setup_user_email">Merchant Email</label>
-                  <input id="setup_user_email" type="email" placeholder="merchant@shopify.com" required />
+                  <input id="setup_user_email" type="email" placeholder="merchant@storefront.com" required />
                   <div class="field-hint">Used to link store ownership in the directory.</div>
                 </div>
 
@@ -1352,33 +1388,35 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
                   <div class="field-hint">Upstream supplier catalog endpoint URL (e.g. <code>https://supplier-store.com</code>).</div>
                 </div>
 
-                <div class="form-field">
-                  <label for="setup_shopify_store">Shopify Store Domain</label>
-                  <input id="setup_shopify_store" type="text" placeholder="your-store.myshopify.com" required />
-                  <div class="field-hint">Token is cryptographically locked to this exact Shopify domain.</div>
-                </div>
+                <div id="setupShopifyFields">
+                  <div class="form-field">
+                    <label for="setup_shopify_store">Shopify Store Domain</label>
+                    <input id="setup_shopify_store" type="text" placeholder="your-store.myshopify.com" required />
+                    <div class="field-hint">Token is cryptographically locked to this exact Shopify domain.</div>
+                  </div>
 
-                <div class="form-field">
-                  <label for="setup_allowed_domains">Custom Storefront Domains (Optional)</label>
-                  <input id="setup_allowed_domains" type="text" placeholder="brand.com, www.brand.com" />
-                  <div class="field-hint">Comma-separated custom domains allowed to use this key (primary Shopify domain is added automatically).</div>
-                </div>
+                  <div class="form-field">
+                    <label for="setup_shopify_token">Shopify Admin API Token</label>
+                    <input id="setup_shopify_token" type="password" placeholder="shpat_••••••••••••••••••••••••••••••••" required />
+                    <div class="field-hint">Starts with <code>shpat_</code>. Found under <strong>Shopify Admin &rarr; Develop apps &rarr; API credentials</strong>. Required scopes: <code>write_draft_orders</code>, <code>read_orders</code>.</div>
+                  </div>
 
-                <div class="form-field">
-                  <label for="setup_shopify_token">Shopify Admin API Token</label>
-                  <input id="setup_shopify_token" type="password" placeholder="shpat_••••••••••••••••••••••••••••••••" required />
-                  <div class="field-hint">Starts with <code>shpat_</code>. Found under <strong>Shopify Admin &rarr; Develop apps &rarr; API credentials</strong>. Required scopes: <code>write_draft_orders</code>, <code>read_orders</code>.</div>
-                </div>
+                  <div class="form-field">
+                    <label for="setup_webhook_secret">Webhook Secret (Optional)</label>
+                    <input id="setup_webhook_secret" type="password" placeholder="shpss_••••••••••••••••••••••••••••••••" />
+                    <div class="field-hint">Used to sign &amp; verify incoming Shopify <code>orders/create</code> events.</div>
+                  </div>
 
-                <div class="form-field">
-                  <label for="setup_webhook_secret">Webhook Secret (Optional)</label>
-                  <input id="setup_webhook_secret" type="password" placeholder="shpss_••••••••••••••••••••••••••••••••" />
-                  <div class="field-hint">Used to sign &amp; verify incoming Shopify <code>orders/create</code> events.</div>
+                  <div class="form-field">
+                    <label for="setup_callback_base">Public CartBridge Server URL</label>
+                    <input id="setup_callback_base" type="url" value="${safeCallback}" placeholder="server url" />
+                  </div>
                 </div>
 
                 <div class="form-field" style="margin-bottom: 24px;">
-                  <label for="setup_callback_base">Public CartBridge Server URL</label>
-                  <input id="setup_callback_base" type="url" value="${safeCallback}" placeholder="server url" />
+                  <label for="setup_allowed_domains" id="setup_allowed_domains_label">Custom Storefront Domains (Optional)</label>
+                  <input id="setup_allowed_domains" type="text" placeholder="brand.com, www.brand.com" />
+                  <div class="field-hint" id="setup_allowed_domains_hint">Comma-separated custom domains allowed to use this key (primary Shopify domain is added automatically).</div>
                 </div>
 
                 <button type="submit" id="setupSubmitBtn" class="btn-primary" style="width: 100%;">Verify &amp; Connect Store</button>
@@ -1459,19 +1497,23 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
   <!-- Edit Store Modal (Preserves Store Key) -->
   <div class="modal-overlay" id="editStoreModal">
     <div class="modal-box modal-box-wide">
-      <div class="modal-title">Edit Store Settings</div>
-      <div class="edit-key-note">
-        <strong>Store Key stays unchanged:</strong> Updating Shopify Store Domain, catalog URL, merchant contact, or Shopify tokens will apply immediately without changing the <code>store_key</code> inside your Shopify theme.
+      <div class="modal-title" style="display: flex; align-items: center; gap: 6px;">
+        <span>Edit Store Settings</span>
+        <span id="editStorePlatformBadge"></span>
+      </div>
+      <div class="edit-key-note" id="editKeyNote">
+        <strong>Store Key stays unchanged:</strong> Updating catalog URL, merchant contact, or allowed domains applies immediately without changing the <code>store_key</code> inside your frontend configuration.
       </div>
       <div id="editErrorBox" class="edit-error-box"></div>
       <form id="editStoreForm">
         <input type="hidden" id="edit_store_id" />
+        <input type="hidden" id="edit_store_platform" />
         <div class="grid-2col">
           <div class="form-field">
             <label for="edit_store_name">Store Name</label>
             <input id="edit_store_name" type="text" required />
           </div>
-          <div class="form-field">
+          <div class="form-field" id="editShopifyDomainGroup">
             <label for="edit_shopify_domain">Shopify Store Domain</label>
             <input id="edit_shopify_domain" type="text" placeholder="your-store.myshopify.com" required />
           </div>
@@ -1491,7 +1533,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
             <label for="edit_user_phone">Merchant Phone</label>
             <input id="edit_user_phone" type="text" placeholder="Optional" />
           </div>
-          <div class="form-field">
+          <div class="form-field" id="editCallbackGroup">
             <label for="edit_callback_base">Public CartBridge Server URL</label>
             <input id="edit_callback_base" type="url" value="${safeCallback}" placeholder="https://cart-bridge.onvoroa.com" />
           </div>
@@ -1504,7 +1546,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
           <label for="edit_allowed_domains">Allowed Custom Storefront Domains (Optional)</label>
           <input id="edit_allowed_domains" type="text" placeholder="brand.com, www.brand.com" />
         </div>
-        <div class="grid-2col">
+        <div class="grid-2col" id="editShopifySecretsGroup">
           <div class="form-field">
             <label for="edit_shopify_token">New Shopify Admin Token (Optional)</label>
             <input id="edit_shopify_token" type="password" placeholder="Leave blank to keep existing shpat_" />
@@ -1537,11 +1579,43 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
     }
 
     let currentFilter = 'all';
+    let currentPlatformFilter = 'all';
     let storesData = [];
     let allStoresCache = [];
     let pendingStoreAction = null;
 
+    function getStorePlatform(store) {
+      const raw = String(store?.platform || store?.details?.platform || 'shopify').toLowerCase().trim();
+      if (raw === 'custom' || raw === 'nextjs' || raw === 'next') return 'custom';
+      if (raw === 'wordpress' || raw === 'wp') return 'wordpress';
+      return 'shopify';
+    }
+
+    function formatPlatformLabel(platform) {
+      if (platform === 'custom') return 'Custom (Next.js)';
+      if (platform === 'wordpress') return 'WordPress';
+      return 'Shopify';
+    }
+
+    function renderPlatformBadge(store) {
+      const p = getStorePlatform(store);
+      const cls = p === 'custom' ? 'platform-custom' : (p === 'wordpress' ? 'platform-wordpress' : 'platform-shopify');
+      return '<span class="platform-badge ' + cls + '">' + escapeHtml(formatPlatformLabel(p)) + '</span>';
+    }
+
+    function renderStoreIdentitySub(store) {
+      const p = getStorePlatform(store);
+      const idOrDomain = store?.shopify_domain || '';
+      if (p === 'shopify' && idOrDomain) {
+        return '<div style="font-size: 11px; color: #64748b; margin-top: 2px; overflow: hidden; text-overflow: ellipsis;"><a href="https://' + escapeHtml(idOrDomain) + '" target="_blank" style="color: #64748b; text-decoration: none;" title="' + escapeHtml(idOrDomain) + '">' + escapeHtml(idOrDomain) + ' &nearr;</a></div>';
+      }
+      const allowedCount = Array.isArray(store?.allowed_domains) ? store.allowed_domains.length : 0;
+      const suffix = allowedCount > 0 ? (' &bull; ' + allowedCount + (allowedCount === 1 ? ' domain' : ' domains')) : '';
+      return '<div style="font-size: 11px; color: #64748b; margin-top: 2px; overflow: hidden; text-overflow: ellipsis;" title="' + escapeHtml(idOrDomain) + '">ID: ' + escapeHtml(idOrDomain || 'N/A') + suffix + '</div>';
+    }
+
     function getMissingScopes(store) {
+      if (getStorePlatform(store) !== 'shopify') return [];
       if (Array.isArray(store?.missing_scopes)) return store.missing_scopes;
       if (Array.isArray(store?.details?.missing_scopes)) return store.details.missing_scopes;
       return [];
@@ -1552,12 +1626,13 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
     }
 
     function renderScopeBadges(store) {
+      const p = getStorePlatform(store);
       const missing = getMissingScopes(store);
       const tokenErr = getTokenError(store);
       if (missing.length === 0 && !tokenErr) return '';
       let html = '<div class="scope-badges">';
       if (tokenErr) {
-        html += '<span class="token-pill-err" title="' + escapeHtml(tokenErr) + '">Token invalid</span>';
+        html += '<span class="token-pill-err" title="' + escapeHtml(tokenErr) + '">' + (p === 'shopify' ? 'Token invalid' : 'Catalog error') + '</span>';
       }
       html += missing.map(sc => '<span class="scope-pill-warn" title="Enable ' + escapeHtml(sc) + ' in Shopify App Configuration">Missing: ' + escapeHtml(sc) + '</span>').join('');
       html += '</div>';
@@ -1731,11 +1806,12 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
     async function loadStores() {
       try {
         const statusParam = currentFilter === 'all' ? 'all' : currentFilter;
-        const res = await fetch('/api/admin/stores?status=' + encodeURIComponent(statusParam));
+        const platformParam = currentPlatformFilter === 'all' ? 'all' : currentPlatformFilter;
+        const res = await fetch('/api/admin/stores?status=' + encodeURIComponent(statusParam) + '&platform=' + encodeURIComponent(platformParam));
         const json = await res.json();
         if (json.status === 'success') {
           storesData = (json.data && Array.isArray(json.data.stores)) ? json.data.stores : (Array.isArray(json.data) ? json.data : []);
-          if (currentFilter === 'all') {
+          if (currentFilter === 'all' && currentPlatformFilter === 'all') {
             allStoresCache = storesData;
           }
           const alertList = allStoresCache.length > 0 ? allStoresCache : storesData;
@@ -1759,8 +1835,8 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
         const dateStr = s.created_at ? new Date(s.created_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : 'N/A';
         return '<tr>' +
           '<td>' +
-            '<div style="font-weight: 600; color: #0f172a; overflow: hidden; text-overflow: ellipsis;">' + escapeHtml(s.store_name) + '</div>' +
-            '<div style="font-size: 11px; color: #64748b; margin-top: 2px; overflow: hidden; text-overflow: ellipsis;"><a href="https://' + escapeHtml(s.shopify_domain) + '" target="_blank" style="color: #64748b; text-decoration: none;">' + escapeHtml(s.shopify_domain) + ' &nearr;</a></div>' +
+            '<div style="font-weight: 600; color: #0f172a; overflow: hidden; text-overflow: ellipsis;">' + escapeHtml(s.store_name) + renderPlatformBadge(s) + '</div>' +
+            renderStoreIdentitySub(s) +
             renderScopeBadges(s) +
           '</td>' +
           '<td><div style="color: #334155; font-size: 12px; overflow: hidden; text-overflow: ellipsis;" title="' + escapeHtml(s.source_url) + '">' + escapeHtml(s.source_url) + '</div></td>' +
@@ -1789,8 +1865,8 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
 
         return '<tr>' +
           '<td>' +
-            '<div style="font-weight: 600; color: #0f172a; overflow: hidden; text-overflow: ellipsis;" title="' + escapeHtml(s.store_name) + '">' + escapeHtml(s.store_name) + '</div>' +
-            '<div style="font-size: 11px; color: #64748b; margin-top: 2px; overflow: hidden; text-overflow: ellipsis;"><a href="https://' + escapeHtml(s.shopify_domain) + '" target="_blank" style="color: #64748b; text-decoration: none;" title="' + escapeHtml(s.shopify_domain) + '">' + escapeHtml(s.shopify_domain) + ' &nearr;</a></div>' +
+            '<div style="font-weight: 600; color: #0f172a; overflow: hidden; text-overflow: ellipsis;" title="' + escapeHtml(s.store_name) + '">' + escapeHtml(s.store_name) + renderPlatformBadge(s) + '</div>' +
+            renderStoreIdentitySub(s) +
             renderScopeBadges(s) +
           '</td>' +
           '<td>' +
@@ -1841,6 +1917,12 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       loadStores();
     }
 
+    function handlePlatformFilter() {
+      const el = document.getElementById('platformFilterSelect');
+      currentPlatformFilter = el ? el.value : 'all';
+      loadStores();
+    }
+
     function handleSearch() {
       const q = document.getElementById('storeSearchInput').value.toLowerCase().trim();
       if (!q) {
@@ -1850,6 +1932,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       const filtered = storesData.filter(s =>
         (s.store_name || '').toLowerCase().includes(q) ||
         (s.shopify_domain || '').toLowerCase().includes(q) ||
+        formatPlatformLabel(getStorePlatform(s)).toLowerCase().includes(q) ||
         (s.user_name || '').toLowerCase().includes(q) ||
         (s.user_email || '').toLowerCase().includes(q)
       );
@@ -1866,7 +1949,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
         pendingStoreAction = { type: 'status', storeId, newStatus: 'disabled', checkbox };
         document.getElementById('modalTitle').textContent = 'Disable Store Access';
         document.getElementById('modalDesc').textContent =
-          'Are you sure you want to disable "' + storeName + '"? Regular visitors and shoppers on Shopify will immediately be blocked with HTTP 403 Forbidden until re-enabled.';
+          'Are you sure you want to disable "' + storeName + '"? Shoppers on this storefront will immediately be blocked with HTTP 403 Forbidden until re-enabled.';
         document.getElementById('confirmActionBtn').textContent = 'Disable Store';
         document.getElementById('confirmModal').classList.add('active');
       } else {
@@ -1881,7 +1964,21 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
         alert('Store record not loaded yet. Please refresh.');
         return;
       }
+      const platform = getStorePlatform(store);
+      const isShopify = platform === 'shopify';
+
       document.getElementById('edit_store_id').value = store.id;
+      document.getElementById('edit_store_platform').value = platform;
+      document.getElementById('editStorePlatformBadge').innerHTML = renderPlatformBadge(store);
+      document.getElementById('editKeyNote').innerHTML = isShopify
+        ? '<strong>Store Key stays unchanged:</strong> Updating Shopify Store Domain, catalog URL, merchant contact, or Shopify tokens will apply immediately without changing the <code>store_key</code> inside your Shopify theme.'
+        : '<strong>Store Key stays unchanged:</strong> Updating Store Name, catalog URL, merchant contact, or allowed domains applies immediately without changing your storefront <code>CARTBRIDGE_STORE_KEY</code>.';
+
+      document.getElementById('editShopifyDomainGroup').style.display = isShopify ? '' : 'none';
+      document.getElementById('editCallbackGroup').style.display = isShopify ? '' : 'none';
+      document.getElementById('editShopifySecretsGroup').style.display = isShopify ? '' : 'none';
+      document.getElementById('edit_shopify_domain').required = isShopify;
+
       document.getElementById('edit_store_name').value = store.store_name || '';
       document.getElementById('edit_shopify_domain').value = store.shopify_domain || '';
       document.getElementById('edit_user_name').value = (store.user_name && store.user_name !== 'N/A') ? store.user_name : '';
@@ -1907,6 +2004,8 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
     document.getElementById('editStoreForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       const storeId = document.getElementById('edit_store_id').value;
+      const platform = document.getElementById('edit_store_platform').value || 'shopify';
+      const isShopify = platform === 'shopify';
       const saveBtn = document.getElementById('editSaveBtn');
       const errBox = document.getElementById('editErrorBox');
       errBox.textContent = '';
@@ -1915,26 +2014,29 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       saveBtn.textContent = 'Verifying & saving...';
 
       try {
-        const tokenVal = document.getElementById('edit_shopify_token').value.trim();
-        if (tokenVal && !tokenVal.startsWith('shpat_')) {
+        const tokenVal = isShopify ? document.getElementById('edit_shopify_token').value.trim() : '';
+        if (isShopify && tokenVal && !tokenVal.startsWith('shpat_')) {
           throw new Error("Invalid token format: Shopify Admin API Access Tokens must start with 'shpat_'.");
         }
-        const secretVal = document.getElementById('edit_webhook_secret').value.trim();
+        const secretVal = isShopify ? document.getElementById('edit_webhook_secret').value.trim() : '';
+        const payload = {
+          store_name: document.getElementById('edit_store_name').value.trim(),
+          user_name: document.getElementById('edit_user_name').value.trim(),
+          user_email: document.getElementById('edit_user_email').value.trim(),
+          user_phone: document.getElementById('edit_user_phone').value.trim(),
+          source_url: document.getElementById('edit_source_url').value.trim(),
+          allowed_domains: document.getElementById('edit_allowed_domains').value.trim()
+        };
+        if (isShopify) {
+          payload.shopify_domain = document.getElementById('edit_shopify_domain').value.trim();
+          payload.callback_base_url = document.getElementById('edit_callback_base').value.trim();
+          if (tokenVal) payload.shopify_token = tokenVal;
+          if (secretVal) payload.webhook_secret = secretVal;
+        }
         const res = await fetch('/api/admin/stores/' + encodeURIComponent(storeId), {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            store_name: document.getElementById('edit_store_name').value.trim(),
-            shopify_domain: document.getElementById('edit_shopify_domain').value.trim(),
-            user_name: document.getElementById('edit_user_name').value.trim(),
-            user_email: document.getElementById('edit_user_email').value.trim(),
-            user_phone: document.getElementById('edit_user_phone').value.trim(),
-            source_url: document.getElementById('edit_source_url').value.trim(),
-            allowed_domains: document.getElementById('edit_allowed_domains').value.trim(),
-            callback_base_url: document.getElementById('edit_callback_base').value.trim(),
-            ...(tokenVal ? { shopify_token: tokenVal } : {}),
-            ...(secretVal ? { webhook_secret: secretVal } : {})
-          })
+          body: JSON.stringify(payload)
         });
         const json = await res.json();
         if (!res.ok || json.status !== 'success') {
@@ -2024,6 +2126,39 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
       }
     }
 
+    function syncSetupPlatformFields() {
+      const selectEl = document.getElementById('setup_platform');
+      if (!selectEl) return;
+      const platform = selectEl.value || 'shopify';
+      const isShopify = platform === 'shopify';
+      const shopifyWrap = document.getElementById('setupShopifyFields');
+      const shopInput = document.getElementById('setup_shopify_store');
+      const tokenInput = document.getElementById('setup_shopify_token');
+      const domainsLabel = document.getElementById('setup_allowed_domains_label');
+      const domainsHint = document.getElementById('setup_allowed_domains_hint');
+      const submitBtn = document.getElementById('setupSubmitBtn');
+
+      if (shopifyWrap) shopifyWrap.style.display = isShopify ? '' : 'none';
+      if (shopInput) shopInput.required = isShopify;
+      if (tokenInput) tokenInput.required = isShopify;
+
+      if (isShopify) {
+        if (domainsLabel) domainsLabel.textContent = 'Custom Storefront Domains (Optional)';
+        if (domainsHint) domainsHint.textContent = 'Comma-separated custom domains allowed to use this key (primary Shopify domain is added automatically).';
+        if (submitBtn) submitBtn.textContent = 'Verify & Connect Store';
+      } else {
+        if (domainsLabel) domainsLabel.textContent = 'Allowed Frontend Domains (Optional)';
+        if (domainsHint) domainsHint.textContent = platform === 'custom'
+          ? 'Optional storefront domains for direct browser requests. Leave blank for Next.js BFF server-to-server integration.'
+          : 'Optional WordPress site domain(s) authorized to send direct browser requests.';
+        if (submitBtn) submitBtn.textContent = platform === 'custom'
+          ? 'Verify Source & Generate Next.js Key'
+          : 'Verify Source & Generate WordPress Key';
+      }
+    }
+
+    syncSetupPlatformFields();
+
     // Integrated Setup Form Submit
     const setupForm = document.getElementById('adminSetupForm');
     const setupBtn = document.getElementById('setupSubmitBtn');
@@ -2031,31 +2166,40 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
 
     setupForm.addEventListener('submit', async (e) => {
       e.preventDefault();
+      const platform = document.getElementById('setup_platform').value || 'shopify';
+      const isShopify = platform === 'shopify';
       setupBtn.disabled = true;
-      setupBtn.textContent = 'Verifying connections & registering store...';
+      setupBtn.textContent = isShopify
+        ? 'Verifying connections & registering store...'
+        : 'Validating source catalog & generating store key...';
       setupBox.className = 'setup-result';
       setupBox.innerHTML = '';
 
       try {
-        const tokenVal = document.getElementById('setup_shopify_token').value.trim();
-        if (!tokenVal.startsWith('shpat_')) {
+        const tokenVal = isShopify ? document.getElementById('setup_shopify_token').value.trim() : '';
+        if (isShopify && !tokenVal.startsWith('shpat_')) {
           throw new Error("Invalid token format: Shopify Admin API Access Tokens must start with 'shpat_'. It looks like you entered the App API Key or Client ID instead.");
+        }
+
+        const payload = {
+          platform,
+          store_name: document.getElementById('setup_store_name').value.trim(),
+          user_name: document.getElementById('setup_user_name').value.trim(),
+          user_email: document.getElementById('setup_user_email').value.trim(),
+          source_url: document.getElementById('setup_source_url').value.trim(),
+          allowed_domains: document.getElementById('setup_allowed_domains').value.trim()
+        };
+        if (isShopify) {
+          payload.shopify_store = document.getElementById('setup_shopify_store').value.trim();
+          payload.shopify_token = tokenVal;
+          payload.webhook_secret = document.getElementById('setup_webhook_secret').value.trim();
+          payload.callback_base_url = document.getElementById('setup_callback_base').value.trim();
         }
 
         const res = await fetch('/api/admin/setup/store-key', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            store_name: document.getElementById('setup_store_name').value.trim(),
-            user_name: document.getElementById('setup_user_name').value.trim(),
-            user_email: document.getElementById('setup_user_email').value.trim(),
-            source_url: document.getElementById('setup_source_url').value.trim(),
-            shopify_store: document.getElementById('setup_shopify_store').value.trim(),
-            allowed_domains: document.getElementById('setup_allowed_domains').value.trim(),
-            shopify_token: document.getElementById('setup_shopify_token').value.trim(),
-            webhook_secret: document.getElementById('setup_webhook_secret').value.trim(),
-            callback_base_url: document.getElementById('setup_callback_base').value.trim()
-          })
+          body: JSON.stringify(payload)
         });
 
         const json = await res.json();
@@ -2064,20 +2208,31 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
         }
 
         const d = json.data;
-        const missingScopes = Array.isArray(d.missing_scopes) ? d.missing_scopes : [];
+        const missingScopes = isShopify && Array.isArray(d.missing_scopes) ? d.missing_scopes : [];
         const missingHtml = missingScopes.length > 0
           ? '<div class="setup-warn-box"><strong>Missing Required Shopify Scopes:</strong> ' +
               missingScopes.map(sc => '<span class="scope-pill-warn" style="margin-left: 4px;">' + escapeHtml(sc) + '</span>').join('') +
               '<div style="margin-top: 4px;">Draft Order checkout or orders/create webhook will fail until these scopes are enabled in Shopify Admin.</div>' +
             '</div>'
           : '';
+
+        const headerHtml = isShopify
+          ? '<div style="font-weight: 600; color: #065f46; margin-bottom: 6px;">Connected to ' + escapeHtml(d.shopify_shop_name) + ' (' + escapeHtml(d.shopify_currency) + ')</div>' +
+            '<div style="font-size: 12px; color: #047857; margin-bottom: 12px;">Source Catalog: ' + escapeHtml(d.source_store || d.source_url) + ' &bull; Domain Lock: ' + escapeHtml(d.shopify_domain || d.shopify_shop_name) + ' &bull; Webhook: ' + escapeHtml(d.webhook_status || 'unknown') + '</div>'
+          : '<div style="font-weight: 600; color: #065f46; margin-bottom: 6px;">Registered ' + escapeHtml(formatPlatformLabel(d.platform || platform)) + ' Store: ' + escapeHtml(d.store_name || payload.store_name) + '</div>' +
+            '<div style="font-size: 12px; color: #047857; margin-bottom: 12px;">Store ID: ' + escapeHtml(d.store_id || d.shopify_store) + ' &bull; Categories Verified: ' + escapeHtml(String(d.categories_found ?? 0)) + ' &bull; Shopify Domain: Not Required</div>';
+
+        const envHintHtml = platform === 'custom'
+          ? '<div style="font-size: 11px; color: #065f46; margin-top: 10px;">Set <code>CARTBRIDGE_STORE_KEY</code> and <code>NEXT_PUBLIC_CARTBRIDGE_API_BASE_URL</code> in your Next.js <code>.env</code> (no <code>CARTBRIDGE_SHOP_DOMAIN</code> needed).</div>'
+          : '';
+
         setupBox.className = 'setup-result ok';
         setupBox.innerHTML =
-          '<div style="font-weight: 600; color: #065f46; margin-bottom: 6px;">Connected to ' + escapeHtml(d.shopify_shop_name) + ' (' + escapeHtml(d.shopify_currency) + ')</div>' +
-          '<div style="font-size: 12px; color: #047857; margin-bottom: 12px;">Source Catalog: ' + escapeHtml(d.source_store) + ' &bull; Domain Lock: ' + escapeHtml(d.shopify_domain || d.shopify_shop_name) + ' &bull; Webhook: ' + escapeHtml(d.webhook_status || 'unknown') + '</div>' +
+          headerHtml +
           missingHtml +
           '<div style="font-size: 12px; font-weight: 500; color: #065f46; margin-bottom: 4px;">Store Key:</div>' +
           '<div class="token-display" id="generatedKeyOut"></div>' +
+          envHintHtml +
           '<div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px;">' +
             '<button type="button" class="btn-secondary" data-key="' + escapeHtml(d.store_key) + '" onclick="copyText(this.dataset.key)">Copy Store Key</button>' +
             '<button type="button" class="btn-primary" data-tab="stores" onclick="switchTab(this.dataset.tab)">Go to Stores List</button>' +
@@ -2092,7 +2247,7 @@ function renderAdminDashboardPage({ admin, callbackBase = '' }) {
         setupBox.textContent = err.message;
       } finally {
         setupBtn.disabled = false;
-        setupBtn.textContent = 'Verify & Connect Store';
+        syncSetupPlatformFields();
       }
     });
 

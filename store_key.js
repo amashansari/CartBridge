@@ -13,8 +13,38 @@ const crypto = require('crypto');
 const KEY_PREFIX = 'cb_key_v1_';
 const SESSION_PREFIX = 'cb_sess_v1_';
 const SHIPPING_PREFIX = 'cb_ship_v1_';
+const VALID_PLATFORMS = ['shopify', 'custom', 'wordpress'];
 const DEV_FALLBACK_SECRET = 'cartbridge-dev-only-master-key-change-in-render';
 let warnedFallback = false;
+
+function normalizePlatform(input, { strict = false } = {}) {
+    if (input === undefined || input === null || String(input).trim() === '') {
+        return 'shopify';
+    }
+    const raw = String(input).trim().toLowerCase();
+    if (raw === 'shopify') return 'shopify';
+    if (raw === 'custom' || raw === 'nextjs' || raw === 'custom_nextjs' || raw === 'custom (next.js)') {
+        return 'custom';
+    }
+    if (raw === 'wordpress' || raw === 'wp' || raw === 'woocommerce') {
+        return 'wordpress';
+    }
+    if (strict) {
+        throw new HttpError(400, `Unsupported store platform: "${input}". Expected one of: shopify, custom, wordpress.`);
+    }
+    return 'shopify';
+}
+
+function generatePlatformStoreId(seedName = '', platform = 'custom') {
+    const prefix = platform === 'wordpress' ? 'wp' : 'custom';
+    const slug = String(seedName || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 24) || 'store';
+    const suffix = crypto.randomBytes(4).toString('hex');
+    return `${prefix}-${slug}-${suffix}`;
+}
 
 class HttpError extends Error {
     constructor(statusCode, message, details = null) {
@@ -61,13 +91,28 @@ function unsealToken(tokenStr, prefix, label = 'token') {
     try {
         let rawBase64 = tokenStr.slice(prefix.length);
         let embeddedDomain = null;
+        let embeddedPlatformId = null;
 
-        // If store_key has embedded shop prefix e.g. shop_<domain>~<packed>
-        if (prefix === KEY_PREFIX && rawBase64.startsWith('shop_')) {
-            const sepIdx = rawBase64.indexOf('~');
-            if (sepIdx > 0) {
-                embeddedDomain = rawBase64.slice(5, sepIdx).toLowerCase().trim();
-                rawBase64 = rawBase64.slice(sepIdx + 1);
+        // Parse anti-tamper prefix: shop_<domain>~..., custom_<id>~..., or wp_<id>~...
+        if (prefix === KEY_PREFIX) {
+            if (rawBase64.startsWith('shop_')) {
+                const sepIdx = rawBase64.indexOf('~');
+                if (sepIdx > 0) {
+                    embeddedDomain = rawBase64.slice(5, sepIdx).toLowerCase().trim();
+                    rawBase64 = rawBase64.slice(sepIdx + 1);
+                }
+            } else if (rawBase64.startsWith('custom_')) {
+                const sepIdx = rawBase64.indexOf('~');
+                if (sepIdx > 0) {
+                    embeddedPlatformId = rawBase64.slice(7, sepIdx).toLowerCase().trim();
+                    rawBase64 = rawBase64.slice(sepIdx + 1);
+                }
+            } else if (rawBase64.startsWith('wp_')) {
+                const sepIdx = rawBase64.indexOf('~');
+                if (sepIdx > 0) {
+                    embeddedPlatformId = rawBase64.slice(3, sepIdx).toLowerCase().trim();
+                    rawBase64 = rawBase64.slice(sepIdx + 1);
+                }
             }
         }
 
@@ -85,11 +130,16 @@ function unsealToken(tokenStr, prefix, label = 'token') {
         const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
         const parsed = JSON.parse(decrypted);
 
-        // Anti-tamper verification: if domain was in token string, it MUST match decrypted d
+        // Anti-tamper verification: embedded prefix must match sealed payload
         if (embeddedDomain && parsed.d) {
             const authClean = parsed.d.toLowerCase().trim();
             if (embeddedDomain !== authClean) {
                 throw new HttpError(403, 'You are using someone else token', { code: 'INVALID_TOKEN_DOMAIN' });
+            }
+        }
+        if (embeddedPlatformId && parsed.id) {
+            if (embeddedPlatformId !== String(parsed.id).toLowerCase().trim()) {
+                throw new HttpError(403, 'Invalid or mismatched storefront token identifier', { code: 'INVALID_TOKEN_DOMAIN' });
             }
         }
 
@@ -230,10 +280,39 @@ function normalizeAllowedDomains(input, primaryShopifyDomain = '') {
 }
 
 /**
- * Creates a stateless encrypted store_key (`cb_key_v1_...`) safe to embed in Shopify Theme settings.
+ * Creates a stateless encrypted store_key (`cb_key_v1_...`) for Shopify, Custom (Next.js), or WordPress.
  */
 function createStoreKey(config) {
+    const platform = normalizePlatform(config.platform || 'shopify', { strict: Boolean(config.platform) });
     const cleanSource = normalizeUrl(config.source_url);
+
+    if (platform === 'custom' || platform === 'wordpress') {
+        if (!cleanSource) {
+            throw new HttpError(400, 'source_url is required');
+        }
+        const cleanId = String(config.store_id || config.shopify_store || '').trim().toLowerCase()
+            || generatePlatformStoreId(config.store_name || '', platform);
+        const allowedDomains = normalizeAllowedDomains(config.allowed_domains || []);
+        const payload = {
+            v: 1,
+            p: platform,
+            id: cleanId,
+            s: cleanSource
+        };
+        if (allowedDomains.length > 0) {
+            payload.a = allowedDomains;
+        }
+        const json = JSON.stringify(payload);
+        const key = getMasterKeyBuffer();
+        const iv = crypto.randomBytes(12);
+        const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+        const encrypted = Buffer.concat([cipher.update(json, 'utf8'), cipher.final()]);
+        const authTag = cipher.getAuthTag();
+        const packed = Buffer.concat([iv, authTag, encrypted]).toString('base64url');
+        const keyKind = platform === 'wordpress' ? 'wp_' : 'custom_';
+        return `${KEY_PREFIX}${keyKind}${cleanId}~${packed}`;
+    }
+
     const cleanShop = normalizeShopifyDomain(config.shopify_store);
     const cleanToken = String(config.shopify_token || '').trim();
     const cleanWebhookSecret = String(config.webhook_secret || '').trim();
@@ -269,14 +348,33 @@ function createStoreKey(config) {
 }
 
 /**
- * Decodes a `cb_key_v1_...` token into { source_url, shopify_store, shopify_token, webhook_secret, allowed_domains }.
+ * Decodes a `cb_key_v1_...` token into platform-aware merchant config.
  */
 function decodeStoreKey(storeKey) {
     const parsed = unsealToken(storeKey, KEY_PREFIX, 'store_key');
+    const platform = normalizePlatform(parsed?.p || 'shopify');
+
+    if (platform === 'custom' || platform === 'wordpress') {
+        if (!parsed?.s || !parsed?.id) {
+            throw new HttpError(400, 'Incomplete store_key payload');
+        }
+        return {
+            platform,
+            store_id: String(parsed.id),
+            source_url: parsed.s,
+            shopify_store: '',
+            shopify_token: '',
+            webhook_secret: '',
+            allowed_domains: normalizeAllowedDomains(parsed.a || [])
+        };
+    }
+
     if (!parsed?.s || !parsed?.d || !parsed?.t) {
         throw new HttpError(400, 'Incomplete store_key payload');
     }
     return {
+        platform: 'shopify',
+        store_id: '',
         source_url: parsed.s,
         shopify_store: parsed.d,
         shopify_token: parsed.t,
@@ -539,10 +637,29 @@ function extractRawSessionToken(req, body = {}, query = {}) {
  */
 function applyMerchantAccessOverrides(merchant, access = {}) {
     if (!merchant || !access) return merchant;
+    const basePlatform = normalizePlatform(access.platform || merchant.platform || 'shopify');
 
     if (access.active_config_key) {
         try {
             const override = decodeStoreKey(access.active_config_key);
+            const effPlatform = normalizePlatform(override.platform || basePlatform);
+            if (effPlatform === 'custom' || effPlatform === 'wordpress') {
+                const overrideAllowed = normalizeAllowedDomains([
+                    ...(access.allowed_domains || []),
+                    ...(override.allowed_domains || [])
+                ]);
+                return {
+                    ...merchant,
+                    platform: effPlatform,
+                    store_id: override.store_id || access.db_shopify_domain || merchant.store_id || '',
+                    source_url: override.source_url || merchant.source_url,
+                    shopify_store: '',
+                    shopify_token: '',
+                    webhook_secret: '',
+                    allowed_domains: overrideAllowed,
+                    require_app_proxy_hmac: false
+                };
+            }
             const nextShop = override.shopify_store || access.db_shopify_domain || merchant.shopify_store;
             const shopChanged = Boolean(nextShop && merchant.shopify_store && nextShop !== merchant.shopify_store);
             const rawAllowed = [
@@ -553,6 +670,7 @@ function applyMerchantAccessOverrides(merchant, access = {}) {
             const overrideAllowed = normalizeAllowedDomains(rawAllowed, nextShop);
             return {
                 ...merchant,
+                platform: 'shopify',
                 source_url: override.source_url || merchant.source_url,
                 shopify_store: nextShop,
                 shopify_token: override.shopify_token || merchant.shopify_token,
@@ -563,6 +681,23 @@ function applyMerchantAccessOverrides(merchant, access = {}) {
         } catch {
             // Fall through to db fields if sealed override cannot decode
         }
+    }
+
+    if (basePlatform === 'custom' || basePlatform === 'wordpress') {
+        const mergedAllowed = normalizeAllowedDomains([
+            ...(merchant.allowed_domains || []),
+            ...(access.allowed_domains || [])
+        ]);
+        return {
+            ...merchant,
+            platform: basePlatform,
+            store_id: access.db_shopify_domain || merchant.store_id || '',
+            ...(access.db_source_url ? { source_url: normalizeUrl(access.db_source_url) } : {}),
+            shopify_store: '',
+            shopify_token: '',
+            allowed_domains: mergedAllowed,
+            require_app_proxy_hmac: false
+        };
     }
 
     const nextShop = access.db_shopify_domain || merchant.shopify_store;
@@ -578,6 +713,7 @@ function applyMerchantAccessOverrides(merchant, access = {}) {
     if (access.db_source_url || shopChanged) {
         return {
             ...merchant,
+            platform: 'shopify',
             ...(access.db_source_url ? { source_url: normalizeUrl(access.db_source_url) } : {}),
             shopify_store: nextShop,
             allowed_domains: mergedAllowed,
@@ -586,6 +722,7 @@ function applyMerchantAccessOverrides(merchant, access = {}) {
     }
     return {
         ...merchant,
+        platform: 'shopify',
         allowed_domains: mergedAllowed,
         require_app_proxy_hmac: Boolean(access.require_app_proxy_hmac)
     };
@@ -596,6 +733,9 @@ module.exports = {
     KEY_PREFIX,
     SESSION_PREFIX,
     SHIPPING_PREFIX,
+    VALID_PLATFORMS,
+    normalizePlatform,
+    generatePlatformStoreId,
     isMasterKeyConfigured,
     getMasterKeyBuffer,
     isDisallowedHost,
