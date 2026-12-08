@@ -869,7 +869,10 @@ function assertPublicBootstrapSafe(payload) {
 const server = http.createServer(async (req, res) => {
     res._cbAcceptEncoding = String(req.headers['accept-encoding'] || '');
     const parsedUrl = url.parse(req.url, true);
-    const pathname = parsedUrl.pathname.replace(/\/$/, '') || '/';
+    const rawPathname = parsedUrl.pathname.replace(/\/$/, '') || '/';
+    const pathname = rawPathname.startsWith('/apps/cartbridge/')
+        ? rawPathname.slice('/apps/cartbridge'.length)
+        : (rawPathname === '/apps/cartbridge' ? '/' : rawPathname);
     const query = parsedUrl.query;
 
     const reqStartMs = perfMonitor.beginHttpRequest();
