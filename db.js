@@ -46,8 +46,8 @@ try {
 
 const SUPABASE_URL = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
 const SUPABASE_KEY = process.env.SUPABASE_KEY || '';
-const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'amash@gmail.com').toLowerCase().trim();
-const ADMIN_INITIAL_PASSWORD = process.env.ADMIN_INITIAL_PASSWORD || 'Amash@(#%(';
+const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || '').toLowerCase().trim();
+const ADMIN_INITIAL_PASSWORD = process.env.ADMIN_INITIAL_PASSWORD || '';
 
 // In-memory cache for store enabled/disabled status & revoked keys
 const STATUS_CACHE_TTL_MS = 60 * 1000; // 60 seconds
@@ -278,6 +278,10 @@ async function isSupabaseAvailable() {
  * Ensure default administrator exists on startup
  */
 async function ensureDefaultAdmin() {
+    if (!ADMIN_EMAIL || !ADMIN_INITIAL_PASSWORD) {
+        console.warn('[Database] ADMIN_EMAIL or ADMIN_INITIAL_PASSWORD not set; skipping default admin seeding.');
+        return;
+    }
     const hasSupabase = await isSupabaseAvailable();
     if (hasSupabase) {
         try {

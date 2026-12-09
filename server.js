@@ -918,6 +918,20 @@ const server = http.createServer(async (req, res) => {
         return res.end('User-agent: *\nDisallow: /admin\n');
     }
 
+    const HONEYPOT_TRAP_PATHS = new Set([
+        '/.env',
+        '/.git/config',
+        '/wp-login.php',
+        '/wp-admin',
+        '/api/v1/export-products',
+        '/api/admin/dump',
+        '/api/debug/env'
+    ]);
+    if (HONEYPOT_TRAP_PATHS.has(pathname)) {
+        console.warn(`[HONEYPOT TRAP] ${getClientIp(req)} ${req.method} ${pathname}`);
+        return sendJson(res, 403, { status: 'error', message: 'Forbidden', details: { code: 'HONEYPOT_TRAP' } });
+    }
+
     // Branded CDN / Image Proxy endpoint (/media/c/<bucket>/<file> or /media/s/<signed>)
     if (pathname.startsWith('/media/')) {
         try {
@@ -1668,7 +1682,16 @@ const server = http.createServer(async (req, res) => {
         // ============================================================
         // SHOPPER AUTH ROUTES (OTP Login)
         // ============================================================
+        function assertNoHoneypot(payload) {
+            if (!payload || typeof payload !== 'object') return;
+            const trap = payload.hp_website ?? payload._hp ?? payload.website;
+            if (trap !== undefined && trap !== null && String(trap).trim() !== '') {
+                throw new HttpError(403, 'Forbidden: automated submission detected', { code: 'HONEYPOT_TRIGGERED' });
+            }
+        }
+
         if (pathname === '/api/auth/send-otp' && req.method === 'POST') {
+            assertNoHoneypot(body);
             checkRateLimit(`otp_send_${getClientIp(req)}_${body.mobile_no || ''}`, 5, 60000);
             const { session } = await resolveShopperAndMerchant(req, query, body, { merchant: activeMerchant });
             const result = await sendOtp(session, { mobile_no: body.mobile_no, resend: body.resend });
@@ -1818,6 +1841,7 @@ const server = http.createServer(async (req, res) => {
         }
 
         if (pathname === '/api/checkout/order' && req.method === 'POST') {
+            assertNoHoneypot(body);
             const { session } = await resolveShopperAndMerchant(req, query, body, { merchant: activeMerchant });
             const placed = await placeSourceOrder(session, {
                 shippingAddress: body.shipping_address || body,
