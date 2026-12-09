@@ -1433,6 +1433,36 @@ async function getDashboardStats() {
     };
 }
 
+const domainStoreKeyCache = new Map();
+
+async function getStoreKeyByDomain(domain) {
+    const clean = canonicalDomain(domain);
+    if (!clean) return '';
+    const cached = domainStoreKeyCache.get(clean);
+    if (cached && (Date.now() - cached.at < 60000)) {
+        return cached.storeKey;
+    }
+    let storeKey = '';
+    const hasSupabase = await isSupabaseAvailable();
+    if (hasSupabase) {
+        try {
+            const { data } = await supabaseRequest(`stores?shopify_domain=eq.${encodeURIComponent(clean)}&select=store_key,status&limit=1`);
+            if (Array.isArray(data) && data[0]?.store_key) {
+                storeKey = String(data[0].store_key).trim();
+            }
+        } catch {}
+    } else {
+        const db = ensureLocalDb();
+        const found = (db.stores || []).find(s => canonicalDomain(s.shopify_domain) === clean);
+        if (found?.store_key) storeKey = String(found.store_key).trim();
+    }
+    if (storeKey) {
+        if (domainStoreKeyCache.size >= 500) domainStoreKeyCache.clear();
+        domainStoreKeyCache.set(clean, { storeKey, at: Date.now() });
+    }
+    return storeKey;
+}
+
 module.exports = {
     ensureDefaultAdmin,
     getAdminByEmail,
@@ -1462,5 +1492,6 @@ module.exports = {
     isHostRegisteredInDb,
     isShopifyDomainTakenByOtherStore,
     isSupabaseAvailable,
-    normalizePlatform
+    normalizePlatform,
+    getStoreKeyByDomain
 };

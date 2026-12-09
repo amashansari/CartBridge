@@ -699,8 +699,15 @@ const MAX_RESOLVED_MERCHANT_CACHE = 256;
 async function resolveActiveMerchant(req, query, body = {}, opts = {}) {
     await db.getPublicServerUrl().catch(() => '');
 
-    const rawStoreKey = String(body?.store_key || query?.store_key || req.headers?.['x-cb-store-key'] || '').trim();
+    let rawStoreKey = String(body?.store_key || query?.store_key || req.headers?.['x-cb-store-key'] || '').trim();
     const rawShop = String(query?.shop || req.headers?.['x-shopify-domain'] || req.headers?.['x-shopify-shop-domain'] || '').trim().toLowerCase();
+    if (!rawStoreKey && rawShop && query?.signature) {
+        const lookedUpKey = await db.getStoreKeyByDomain(rawShop).catch(() => '');
+        if (lookedUpKey) {
+            rawStoreKey = lookedUpKey;
+            query.store_key = lookedUpKey;
+        }
+    }
     const epoch = db.getStatusCacheEpoch();
     const fastCacheKey = rawStoreKey ? `${epoch}::${rawStoreKey}::${rawShop}` : '';
 
