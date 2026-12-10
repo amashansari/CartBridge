@@ -12,6 +12,8 @@ const path = require('path');
 const SERVER_LOG_BUFFER = [];
 const MAX_SERVER_LOG_LINES = 100;
 let outboundRequestCount = 0;
+let outboundBytesTotal = 0;
+const OUTBOUND_HISTORY = [];
 
 function pushServerLog(level, args) {
     const msg = args.map(a => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ');
@@ -1205,6 +1207,12 @@ const server = http.createServer(async (req, res) => {
         if (pathname === '/api/admin/metrics' && req.method === 'GET') {
             const mem = process.memoryUsage();
             const cpu = process.cpuUsage();
+            OUTBOUND_HISTORY.push({
+                ts: new Date().toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit' }),
+                kb: Math.round(outboundBytesTotal / 1024),
+                reqs: outboundRequestCount
+            });
+            if (OUTBOUND_HISTORY.length > 24) OUTBOUND_HISTORY.shift();
             return sendJson(res, 200, {
                 status: 'success',
                 data: {
@@ -1219,6 +1227,8 @@ const server = http.createServer(async (req, res) => {
                         system: Math.round(cpu.system / 1000)
                     },
                     outbound_requests: outboundRequestCount,
+                    outbound_kb: Math.round(outboundBytesTotal / 1024),
+                    outbound_history: OUTBOUND_HISTORY,
                     logs: SERVER_LOG_BUFFER.slice(-100).reverse()
                 }
             });

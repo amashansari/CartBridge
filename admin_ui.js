@@ -1496,6 +1496,13 @@ function renderAdminDashboardPage({ admin, callbackBase = '', savedServerUrl = '
                 <button type="button" class="btn-secondary" onclick="controlServer('restart')" style="padding:6px 14px; font-size:12px;">Restart</button>
                 <button type="button" class="btn-secondary" onclick="controlServer('stop')" style="padding:6px 14px; font-size:12px; color:#dc2626; border-color:#fecaca;">Stop</button>
               </div>
+              <div style="margin-bottom:14px; padding:12px; border:1px solid #e2e8f0; border-radius:8px; background:#0f172a; color:#e2e8f0;">
+                <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:8px;">
+                  <span style="font-weight:600;">Outbound Bandwidth</span>
+                  <span id="smBandwidthLabel" style="color:#94a3b8;">0 KB</span>
+                </div>
+                <svg id="smBandwidthChart" viewBox="0 0 600 100" style="width:100%; height:100px; display:block;"></svg>
+              </div>
               <div id="smLogs" style="max-height:220px; overflow:auto; background:#0f172a; color:#e2e8f0; font-family:monospace; font-size:11px; padding:10px; border-radius:8px; white-space:pre-wrap;">Click Refresh to load live metrics &amp; logs...</div>
             </div>
           </div>
@@ -2562,6 +2569,19 @@ function renderAdminDashboardPage({ admin, callbackBase = '', savedServerUrl = '
         document.getElementById('smMem').textContent = (d.memory_mb?.rss || 0) + ' / ' + (d.memory_mb?.heap_used || 0) + ' MB';
         document.getElementById('smCpu').textContent = (d.cpu_ms?.user || 0) + ' / ' + (d.cpu_ms?.system || 0) + ' ms';
         document.getElementById('smOut').textContent = String(d.outbound_requests ?? 0);
+        const bwLabel = document.getElementById('smBandwidthLabel');
+        if (bwLabel) bwLabel.textContent = ((d.outbound_kb || 0) >= 1024 ? ((d.outbound_kb / 1024).toFixed(2) + ' MB') : ((d.outbound_kb || 0) + ' KB'));
+        const chart = document.getElementById('smBandwidthChart');
+        const hist = Array.isArray(d.outbound_history) ? d.outbound_history : [];
+        if (chart && hist.length > 0) {
+          const maxVal = Math.max(1, ...hist.map(h => h.reqs || h.kb || 0));
+          const pts = hist.map((h, idx) => {
+            const x = hist.length === 1 ? 300 : Math.round((idx / (hist.length - 1)) * 580) + 10;
+            const y = 90 - Math.round(((h.reqs || h.kb || 0) / maxVal) * 75);
+            return x + ',' + y;
+          }).join(' ');
+          chart.innerHTML = '<polyline fill="none" stroke="#a78bfa" stroke-width="2.5" points="' + pts + '" />';
+        }
         const logsEl = document.getElementById('smLogs');
         logsEl.textContent = (d.logs || []).map(l => '[' + l.ts + '] [' + l.level + '] ' + l.msg).join('\\n') || 'No logs yet.';
       } catch {}
