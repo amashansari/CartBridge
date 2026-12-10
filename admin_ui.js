@@ -2574,13 +2574,23 @@ function renderAdminDashboardPage({ admin, callbackBase = '', savedServerUrl = '
         const chart = document.getElementById('smBandwidthChart');
         const hist = Array.isArray(d.outbound_history) ? d.outbound_history : [];
         if (chart && hist.length > 0) {
+          const grid = '<line x1="10" y1="20" x2="535" y2="20" stroke="#1e293b" stroke-width="1"/><line x1="10" y1="50" x2="535" y2="50" stroke="#1e293b" stroke-width="1"/><line x1="10" y1="80" x2="535" y2="80" stroke="#1e293b" stroke-width="1"/>';
           const maxVal = Math.max(1, ...hist.map(h => h.reqs || h.kb || 0));
-          const pts = hist.map((h, idx) => {
-            const x = hist.length === 1 ? 300 : Math.round((idx / (hist.length - 1)) * 580) + 10;
-            const y = 90 - Math.round(((h.reqs || h.kb || 0) / maxVal) * 75);
-            return x + ',' + y;
-          }).join(' ');
-          chart.innerHTML = '<polyline fill="none" stroke="#a78bfa" stroke-width="2.5" points="' + pts + '" />';
+          const midVal = Math.round(maxVal / 2);
+          const yLabels = '<text x="542" y="24" fill="#94a3b8" font-size="10">' + maxVal + ' req</text>' +
+            '<text x="542" y="54" fill="#94a3b8" font-size="10">' + midVal + ' req</text>' +
+            '<text x="542" y="84" fill="#94a3b8" font-size="10">0</text>';
+          const coords = hist.map((h, idx) => {
+            const x = hist.length === 1 ? 270 : Math.round((idx / (hist.length - 1)) * 520) + 10;
+            const y = 80 - Math.round(((h.reqs || h.kb || 0) / maxVal) * 60);
+            return { x, y, ts: h.ts || '' };
+          });
+          const pts = coords.map(c => c.x + ',' + c.y).join(' ');
+          const dots = coords.map(c => '<circle cx="' + c.x + '" cy="' + c.y + '" r="3" fill="#a78bfa" />').join('');
+          const xLabels = coords.length === 1
+            ? '<text x="270" y="96" text-anchor="middle" fill="#94a3b8" font-size="10">' + coords[0].ts + '</text>'
+            : '<text x="10" y="96" fill="#94a3b8" font-size="10">' + coords[0].ts + '</text><text x="530" y="96" text-anchor="end" fill="#94a3b8" font-size="10">' + coords[coords.length - 1].ts + '</text>';
+          chart.innerHTML = grid + yLabels + xLabels + (coords.length >= 2 ? '<polyline fill="none" stroke="#a78bfa" stroke-width="2.5" points="' + pts + '" />' : '') + dots;
         }
         const logsEl = document.getElementById('smLogs');
         logsEl.textContent = (d.logs || []).map(l => '[' + l.ts + '] [' + l.level + '] ' + l.msg).join('\\n') || 'No logs yet.';
