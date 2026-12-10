@@ -1192,6 +1192,10 @@ function renderAdminDashboardPage({ admin, callbackBase = '', savedServerUrl = '
           </a>
         </li>
         <li>
+          <a class="nav-item" data-tab="servers">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"/><rect x="2" y="14" width="20" height="8" rx="2" ry="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
+            Servers
+          </a>
           <a class="nav-item" data-tab="settings">
             <span class="nav-icon">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1461,6 +1465,38 @@ function renderAdminDashboardPage({ admin, callbackBase = '', savedServerUrl = '
               </form>
 
               <div id="setupResultBox" class="setup-result"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB: SERVERS -->
+        <section id="tab-servers" class="tab-content">
+          <div class="panel" style="max-width: 780px; margin-bottom: 20px;">
+            <div class="panel-header" style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
+              <div>
+                <div class="panel-title">Server Metrics &amp; Control</div>
+                <div class="panel-sub">Live CPU, RAM, outbound requests, recent logs, and server power controls.</div>
+              </div>
+              <div style="display:flex; gap:8px; align-items:center;">
+                <select id="smServerSelect" onchange="loadServerMetrics()" style="padding:6px 10px; font-size:12px; border:1px solid #cbd5e1; border-radius:6px; background:#fff;">
+                  <option value="">Current Server</option>
+                </select>
+                <button type="button" class="btn-secondary" onclick="loadServerMetrics()" style="padding:6px 12px; font-size:12px;">Refresh</button>
+              </div>
+            </div>
+            <div class="form-container">
+              <div id="serverMetricsStats" style="display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:10px; margin-bottom:14px;">
+                <div style="padding:10px; border:1px solid #e2e8f0; border-radius:8px; background:#f8fafc;"><div style="font-size:11px; color:#64748b;">Uptime</div><div id="smUptime" style="font-size:16px; font-weight:600;">—</div></div>
+                <div style="padding:10px; border:1px solid #e2e8f0; border-radius:8px; background:#f8fafc;"><div style="font-size:11px; color:#64748b;">RAM (RSS / Heap)</div><div id="smMem" style="font-size:16px; font-weight:600;">—</div></div>
+                <div style="padding:10px; border:1px solid #e2e8f0; border-radius:8px; background:#f8fafc;"><div style="font-size:11px; color:#64748b;">CPU (User / Sys)</div><div id="smCpu" style="font-size:16px; font-weight:600;">—</div></div>
+                <div style="padding:10px; border:1px solid #e2e8f0; border-radius:8px; background:#f8fafc;"><div style="font-size:11px; color:#64748b;">Outbound Reqs</div><div id="smOut" style="font-size:16px; font-weight:600;">—</div></div>
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;">
+                <button type="button" class="btn-secondary" onclick="controlServer('start')" style="padding:6px 14px; font-size:12px;">Start</button>
+                <button type="button" class="btn-secondary" onclick="controlServer('restart')" style="padding:6px 14px; font-size:12px;">Restart</button>
+                <button type="button" class="btn-secondary" onclick="controlServer('stop')" style="padding:6px 14px; font-size:12px; color:#dc2626; border-color:#fecaca;">Stop</button>
+              </div>
+              <div id="smLogs" style="max-height:220px; overflow:auto; background:#0f172a; color:#e2e8f0; font-family:monospace; font-size:11px; padding:10px; border-radius:8px; white-space:pre-wrap;">Click Refresh to load live metrics &amp; logs...</div>
             </div>
           </div>
         </section>
@@ -2497,6 +2533,55 @@ function renderAdminDashboardPage({ admin, callbackBase = '', savedServerUrl = '
     }
     loadStats();
     loadStores();
+    loadServerList();
+    loadServerMetrics();
+
+    async function loadServerList() {
+      try {
+        const res = await fetch('/_worker/servers');
+        if (!res.ok) return;
+        const json = await res.json();
+        const list = Array.isArray(json.servers) ? json.servers : [];
+        const sel = document.getElementById('smServerSelect');
+        if (!sel || list.length === 0) return;
+        sel.innerHTML = '<option value="">Auto (Load Balanced)</option>' +
+          list.map(u => '<option value="' + u + '">' + u.replace('https://', '').replace('http://', '') + '</option>').join('');
+      } catch {}
+    }
+
+    async function loadServerMetrics() {
+      try {
+        const target = document.getElementById('smServerSelect')?.value || '';
+        const res = await fetch('/api/admin/metrics', {
+          headers: target ? { 'X-CB-Target-Server': target } : {}
+        });
+        const json = await res.json();
+        if (!res.ok || json.status !== 'success') return;
+        const d = json.data || {};
+        document.getElementById('smUptime').textContent = (d.uptime_seconds || 0) + 's';
+        document.getElementById('smMem').textContent = (d.memory_mb?.rss || 0) + ' / ' + (d.memory_mb?.heap_used || 0) + ' MB';
+        document.getElementById('smCpu').textContent = (d.cpu_ms?.user || 0) + ' / ' + (d.cpu_ms?.system || 0) + ' ms';
+        document.getElementById('smOut').textContent = String(d.outbound_requests ?? 0);
+        const logsEl = document.getElementById('smLogs');
+        logsEl.textContent = (d.logs || []).map(l => '[' + l.ts + '] [' + l.level + '] ' + l.msg).join('\\n') || 'No logs yet.';
+      } catch {}
+    }
+
+    async function controlServer(action) {
+      if (!confirm('Are you sure you want to ' + action + ' this server?')) return;
+      try {
+        const target = document.getElementById('smServerSelect')?.value || '';
+        const res = await fetch('/api/admin/server-control', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...(target ? { 'X-CB-Target-Server': target } : {}) },
+          body: JSON.stringify({ action })
+        });
+        const json = await res.json();
+        alert(json.message || (res.ok ? 'Done' : 'Failed'));
+      } catch (e) {
+        alert('Error: ' + e.message);
+      }
+    }
   </script>
 </body>
 </html>`;

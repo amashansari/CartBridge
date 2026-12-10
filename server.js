@@ -9,6 +9,33 @@
 
 const fs = require('fs');
 const path = require('path');
+const SERVER_LOG_BUFFER = [];
+const MAX_SERVER_LOG_LINES = 100;
+let outboundRequestCount = 0;
+
+function pushServerLog(level, args) {
+    const msg = args.map(a => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ');
+    SERVER_LOG_BUFFER.push({ ts: new Date().toISOString(), level, msg: msg.slice(0, 500) });
+    if (SERVER_LOG_BUFFER.length > MAX_SERVER_LOG_LINES) {
+        SERVER_LOG_BUFFER.shift();
+    }
+}
+
+const origLog = console.log.bind(console);
+const origWarn = console.warn.bind(console);
+const origError = console.error.bind(console);
+console.log = (...args) => { pushServerLog('info', args); origLog(...args); };
+console.warn = (...args) => { pushServerLog('warn', args); origWarn(...args); };
+console.error = (...args) => { pushServerLog('error', args); origError(...args); };
+
+if (typeof globalThis.fetch === 'function') {
+    const origFetch = globalThis.fetch.bind(globalThis);
+    globalThis.fetch = (...args) => {
+        outboundRequestCount += 1;
+        return origFetch(...args);
+    };
+}
+
 const http = require('http');
 const url = require('url');
 const crypto = require('crypto');
@@ -1175,6 +1202,54 @@ const server = http.createServer(async (req, res) => {
         }
 
         // Admin API: Overview Stats
+        if (pathname === '/api/admin/metrics' && req.method === 'GET') {
+            const mem = process.memoryUsage();
+            const cpu = process.cpuUsage();
+            return sendJson(res, 200, {
+                status: 'success',
+                data: {
+                    uptime_seconds: Math.floor(process.uptime()),
+                    memory_mb: {
+                        rss: Math.round(mem.rss / 1048576),
+                        heap_used: Math.round(mem.heapUsed / 1048576),
+                        heap_total: Math.round(mem.heapTotal / 1048576)
+                    },
+                    cpu_ms: {
+                        user: Math.round(cpu.user / 1000),
+                        system: Math.round(cpu.system / 1000)
+                    },
+                    outbound_requests: outboundRequestCount,
+                    logs: SERVER_LOG_BUFFER.slice(-100).reverse()
+                }
+            });
+        }
+
+        if (pathname === '/api/admin/server-control' && req.method === 'POST') {
+            const action = String(body?.action || '').toLowerCase();
+            if (!['start', 'stop', 'restart'].includes(action)) {
+                return sendJson(res, 400, { status: 'error', message: 'Invalid action. Use start, stop, or restart.' });
+            }
+            const renderKey = String(process.env.RENDER_API_KEY || '').trim();
+            const serviceId = String(body?.service_id || process.env.RENDER_SERVICE_ID || '').trim();
+            if (renderKey && serviceId) {
+                const endpointMap = { start: 'resume', stop: 'suspend', restart: 'restart' };
+                const rRes = await fetch(`https://api.render.com/v1/services/${encodeURIComponent(serviceId)}/${endpointMap[action]}`, {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${renderKey}`, Accept: 'application/json' }
+                });
+                if (!rRes.ok) {
+                    return sendJson(res, rRes.status, { status: 'error', message: `Render API error (${rRes.status})` });
+                }
+                return sendJson(res, 200, { status: 'success', message: `Server ${action} triggered via Render API.` });
+            }
+            if (action === 'restart') {
+                sendJson(res, 200, { status: 'success', message: 'Server restarting...' });
+                setTimeout(() => process.exit(0), 250);
+                return;
+            }
+            return sendJson(res, 400, { status: 'error', message: 'RENDER_API_KEY and RENDER_SERVICE_ID env vars are required for start/stop.' });
+        }
+
         if (pathname === '/api/admin/stats' && req.method === 'GET') {
             const admin = requireAdmin(req, res);
             if (!admin) return;
