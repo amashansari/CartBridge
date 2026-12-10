@@ -719,7 +719,7 @@ async function resolveActiveMerchant(req, query, body = {}, opts = {}) {
         const lookedUpKey = await db.getStoreKeyByDomain(rawShop).catch(() => '');
         if (lookedUpKey) {
             rawStoreKey = lookedUpKey;
-            query.store_key = lookedUpKey;
+            req.headers['x-cb-store-key'] = lookedUpKey;
         }
     }
     const epoch = db.getStatusCacheEpoch();
