@@ -224,6 +224,11 @@ function getPublicMediaBaseUrl(req = null, merchant = null) {
         return `${envBase}${MEDIA_PATH_PREFIX}`;
     }
 
+    const reqUrl = String(req?.url || '');
+    if (reqUrl.startsWith('/apps/cartbridge/')) {
+        return `/apps/cartbridge${MEDIA_PATH_PREFIX}`;
+    }
+
     const effectiveOrigin = resolveEffectivePublicServerUrl(req, merchant);
     if (effectiveOrigin) {
         return `${effectiveOrigin}${MEDIA_PATH_PREFIX}`;
