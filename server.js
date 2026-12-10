@@ -639,7 +639,21 @@ function isPublicCatalogGetPath(rawUrl) {
 const storefrontResponseCache = new WeakMap();
 const MAX_VARIANTS_PER_RESPONSE_OBJ = 8;
 
+const INTERNAL_RESPONSE_KEYS = new Set(['supplier_pid', 'base_price', 'margin_amount', 'supplier_id', 'source_url']);
+
+function stripInternalFields(val) {
+    if (!val || typeof val !== 'object') return val;
+    if (Array.isArray(val)) return val.map(stripInternalFields);
+    const out = {};
+    for (const [k, v] of Object.entries(val)) {
+        if (INTERNAL_RESPONSE_KEYS.has(k)) continue;
+        out[k] = stripInternalFields(v);
+    }
+    return out;
+}
+
 function sendStorefrontJson(req, res, statusCode, data, merchant = null) {
+    data = stripInternalFields(data);
     const mediaBase = getPublicMediaBaseUrl(req, merchant);
     const supplierHosts = getMerchantSupplierHosts(merchant);
     const cacheHeaders = (req.method === 'GET' && statusCode === 200)
