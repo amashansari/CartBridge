@@ -925,7 +925,11 @@ const server = http.createServer(async (req, res) => {
     }
 
     // Fast-path lightweight health check (zero DB/upstream calls, zero noisy stdout logging)
-    if (pathname === '/health' && req.method === 'GET') {
+    if (pathname === '/health' && (req.method === 'GET' || req.method === 'HEAD')) {
+        if (req.method === 'HEAD') {
+            res.writeHead(200, { 'Content-Type': 'application/json', ...SECURITY_HEADERS });
+            return res.end();
+        }
         return sendJson(res, 200, { status: 'healthy', uptime: process.uptime() });
     }
 
