@@ -683,7 +683,7 @@ function stripInternalFields(val) {
 
 function sendStorefrontJson(req, res, statusCode, data, merchant = null) {
     data = stripInternalFields(data);
-    const mediaBase = process.env.DISABLE_MEDIA_PROXY === '1' ? '' : getPublicMediaBaseUrl(req, merchant);
+    const mediaBase = getPublicMediaBaseUrl(req, merchant);
     const supplierHosts = getMerchantSupplierHosts(merchant);
     const cacheHeaders = (req.method === 'GET' && statusCode === 200)
         ? {
@@ -691,6 +691,10 @@ function sendStorefrontJson(req, res, statusCode, data, merchant = null) {
             'Cache-Control': isPublicCatalogGetPath(req.url) ? 'private, max-age=20' : 'no-store'
         }
         : null;
+
+    if (process.env.DISABLE_MEDIA_PROXY === '1') {
+        return sendJson(res, statusCode, data, cacheHeaders);
+    }
 
     const canReuseSerialized = (
         req.method === 'GET' &&
