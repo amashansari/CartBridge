@@ -1652,7 +1652,12 @@ const server = http.createServer(async (req, res) => {
                     ready_for_checkout: result.ready_for_checkout,
                     missing_scopes: result.missing_scopes,
                     token_error: null,
-                    scopes_checked_at: new Date().toISOString()
+                    scopes_checked_at: new Date().toISOString(),
+                    ...(body.shopify_client_id ? { shopify_client_id: String(body.shopify_client_id).trim() } : {}),
+                    ...(body.shopify_client_secret || body.webhook_secret ? { shopify_client_secret: String(body.shopify_client_secret || body.webhook_secret).trim() } : {}),
+                    ...(body.whatsapp_enabled ? { whatsapp_enabled: true } : {}),
+                    ...(body.whatsapp_phone_number_id ? { whatsapp_phone_number_id: String(body.whatsapp_phone_number_id).trim() } : {}),
+                    ...(body.whatsapp_access_token ? { whatsapp_access_token: String(body.whatsapp_access_token).trim() } : {})
                 }
             });
 
