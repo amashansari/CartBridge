@@ -683,7 +683,7 @@ function stripInternalFields(val) {
 
 function sendStorefrontJson(req, res, statusCode, data, merchant = null) {
     data = stripInternalFields(data);
-    const mediaBase = getPublicMediaBaseUrl(req, merchant);
+    const mediaBase = process.env.DISABLE_MEDIA_PROXY === '1' ? '' : getPublicMediaBaseUrl(req, merchant);
     const supplierHosts = getMerchantSupplierHosts(merchant);
     const cacheHeaders = (req.method === 'GET' && statusCode === 200)
         ? {
