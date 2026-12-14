@@ -180,6 +180,41 @@ function executeShopifyAdminAttempt(shopDomain, accessToken, method, apiPath, bo
 /**
  * Executes a Shopify Admin REST API request with bounded retry on idempotent GET 429/5xx rate limits.
  */
+const refreshedShopifyTokens = new Map();
+
+async function refreshShopifyClientCredentialsToken(shopDomain) {
+    const clean = String(shopDomain || '').trim().toLowerCase();
+    if (!clean) return '';
+    try {
+        const db = require('./db');
+        const hasSupa = await db.isSupabaseAvailable();
+        let clientId = '';
+        let clientSecret = '';
+        if (hasSupa) {
+            const list = await db.listUsersAndStores();
+            const match = (list?.stores || []).find(s => String(s.shopify_domain || '').toLowerCase() === clean);
+            clientId = String(match?.details?.shopify_client_id || '').trim();
+            clientSecret = String(match?.details?.shopify_client_secret || match?.details?.webhook_secret || '').trim();
+        }
+        if (!clientId || !clientSecret) return '';
+        const res = await fetch(`https://${clean}/admin/oauth/access_token`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ client_id: clientId, client_secret: clientSecret, grant_type: 'client_credentials' }),
+            signal: AbortSignal.timeout(8000)
+        });
+        if (!res.ok) return '';
+        const json = await res.json();
+        const newToken = String(json?.access_token || '').trim();
+        if (newToken) {
+            refreshedShopifyTokens.set(clean, { token: newToken, at: Date.now() });
+        }
+        return newToken;
+    } catch {
+        return '';
+    }
+}
+
 async function shopifyAdminRequest(shopDomain, accessToken, method, endpoint, body = null) {
     if (!shopDomain || !accessToken) {
         throw new HttpError(
@@ -196,10 +231,23 @@ async function shopifyAdminRequest(shopDomain, accessToken, method, endpoint, bo
     const upperMethod = String(method || 'GET').toUpperCase();
     const maxAttempts = upperMethod === 'GET' ? 2 : 1;
 
+    const cleanShop = String(shopDomain || '').trim().toLowerCase();
+    const cachedRefreshed = refreshedShopifyTokens.get(cleanShop);
+    let activeToken = (cachedRefreshed && (Date.now() - cachedRefreshed.at < 20 * 3600 * 1000))
+        ? cachedRefreshed.token
+        : accessToken;
+
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         try {
-            return await executeShopifyAdminAttempt(shopDomain, accessToken, upperMethod, apiPath, bodyStr);
+            return await executeShopifyAdminAttempt(shopDomain, activeToken, upperMethod, apiPath, bodyStr);
         } catch (err) {
+            if (err.statusCode === 401 && attempt === 1) {
+                const fresh = await refreshShopifyClientCredentialsToken(cleanShop);
+                if (fresh && fresh !== activeToken) {
+                    activeToken = fresh;
+                    return await executeShopifyAdminAttempt(shopDomain, activeToken, upperMethod, apiPath, bodyStr);
+                }
+            }
             const retryableStatus = err.statusCode === 429 || err.statusCode === 502 || err.statusCode === 503;
             if (attempt >= maxAttempts || !retryableStatus) {
                 throw err;
