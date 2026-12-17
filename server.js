@@ -1519,6 +1519,19 @@ const server = http.createServer(async (req, res) => {
         }
 
         // Admin API: Protected Performance & Health Diagnostics (no secrets/tokens/PII)
+        const waMatch = pathname.match(/^\/api\/admin\/stores\/([^/]+)\/whatsapp$/);
+        if (waMatch && req.method === 'POST') {
+            const storeId = decodeURIComponent(waMatch[1]);
+            const store = await db.getStoreById(storeId);
+            if (!store) return sendJson(res, 404, { status: 'error', message: 'Store not found' });
+            await db.updateStoreDetails(storeId, {
+                whatsapp_enabled: Boolean(body?.whatsapp_enabled),
+                whatsapp_phone_number_id: String(body?.whatsapp_phone_number_id || '').trim(),
+                whatsapp_access_token: String(body?.whatsapp_access_token || store.details?.whatsapp_access_token || '').trim()
+            });
+            return sendJson(res, 200, { status: 'success', message: 'WhatsApp settings saved.' });
+        }
+
         if (pathname === '/api/admin/diagnostics' && req.method === 'GET') {
             const admin = requireAdmin(req, res);
             if (!admin) return;

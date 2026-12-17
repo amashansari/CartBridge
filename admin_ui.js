@@ -1339,11 +1339,12 @@ function renderAdminDashboardPage({ admin, callbackBase = '', savedServerUrl = '
                     <th style="width: 175px;">Store Key</th>
                     <th style="width: 130px;">Access</th>
                     <th style="width: 92px;">Created</th>
+                    <th style="width: 110px;">WhatsApp</th>
                     <th style="width: 132px; text-align: right;">Actions</th>
                   </tr>
                 </thead>
                 <tbody id="storesTableBody">
-                  <tr><td colspan="7" style="text-align: center; color: #64748b; padding: 32px;">Loading stores...</td></tr>
+                  <tr><td colspan="8" style="text-align: center; color: #64748b; padding: 32px;">Loading stores...</td></tr>
                 </tbody>
               </table>
             </div>
@@ -1463,6 +1464,22 @@ function renderAdminDashboardPage({ admin, callbackBase = '', savedServerUrl = '
                   <label for="setup_allowed_domains" id="setup_allowed_domains_label">Custom Storefront Domains (Optional)</label>
                   <input id="setup_allowed_domains" type="text" placeholder="brand.com, www.brand.com" />
                   <div class="field-hint" id="setup_allowed_domains_hint">Comma-separated custom domains allowed to use this key (primary Shopify domain is added automatically).</div>
+                </div>
+                <div class="form-field">
+                  <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+                    <input id="setup_whatsapp_enabled" type="checkbox" style="width:auto;" />
+                    <span>Enable WhatsApp Order Confirmation (Optional)</span>
+                  </label>
+                </div>
+                <div class="form-row">
+                  <div class="form-field">
+                    <label for="setup_whatsapp_phone_id">WhatsApp Phone Number ID</label>
+                    <input id="setup_whatsapp_phone_id" type="text" placeholder="e.g. 597907523413541" />
+                  </div>
+                  <div class="form-field">
+                    <label for="setup_whatsapp_token">WhatsApp Permanent Access Token</label>
+                    <input id="setup_whatsapp_token" type="password" placeholder="EAAG..." />
+                  </div>
                 </div>
 
                 <button type="submit" id="setupSubmitBtn" class="btn-primary" style="width: 100%;">Verify &amp; Connect Store</button>
@@ -1637,6 +1654,20 @@ function renderAdminDashboardPage({ admin, callbackBase = '', savedServerUrl = '
         <div class="form-field">
           <label for="edit_allowed_domains">Allowed Custom Storefront Domains (Optional)</label>
           <input id="edit_allowed_domains" type="text" placeholder="brand.com, www.brand.com" />
+        </div>
+        <div class="form-field">
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+            <input id="edit_whatsapp_enabled" type="checkbox" style="width:auto;" />
+            <span>Enable WhatsApp Order Confirmation</span>
+          </label>
+        </div>
+        <div class="form-field">
+          <label for="edit_whatsapp_phone_id">WhatsApp Phone Number ID</label>
+          <input id="edit_whatsapp_phone_id" type="text" placeholder="e.g. 597907523413541" />
+        </div>
+        <div class="form-field">
+          <label for="edit_whatsapp_token">WhatsApp Access Token (Optional)</label>
+          <input id="edit_whatsapp_token" type="password" placeholder="Leave blank to keep existing token" />
         </div>
         <div class="grid-2col" id="editShopifySecretsGroup">
           <div class="form-field">
@@ -1988,6 +2019,14 @@ function renderAdminDashboardPage({ admin, callbackBase = '', savedServerUrl = '
             '</span>' +
           '</td>' +
           '<td style="color: #64748b; font-size: 12px;">' + escapeHtml(dateStr) + '</td>' +
+          '<td>' +
+            '<div class="switch-wrap">' +
+              '<label class="switch">' +
+                '<input type="checkbox" ' + ((s.details && s.details.whatsapp_enabled) ? 'checked' : '') + ' data-id="' + escapeHtml(s.id) + '" onchange="toggleWhatsApp(this.dataset.id, this)" />' +
+                '<span class="slider"></span>' +
+              '</label>' +
+            '</div>' +
+          '</td>' +
         '</tr>';
       }).join('');
     }
@@ -2034,6 +2073,14 @@ function renderAdminDashboardPage({ admin, callbackBase = '', savedServerUrl = '
             '</div>' +
           '</td>' +
           '<td style="color: #64748b; font-size: 12px;">' + escapeHtml(dateStr) + '</td>' +
+          '<td>' +
+            '<div class="switch-wrap">' +
+              '<label class="switch">' +
+                '<input type="checkbox" ' + ((s.details && s.details.whatsapp_enabled) ? 'checked' : '') + ' data-id="' + escapeHtml(s.id) + '" onchange="toggleWhatsApp(this.dataset.id, this)" />' +
+                '<span class="slider"></span>' +
+              '</label>' +
+            '</div>' +
+          '</td>' +
           '<td style="text-align: right;">' +
             '<div style="display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px;">' +
               '<button class="btn-icon-subtle" data-id="' + escapeHtml(s.id) + '" onclick="openEditStoreModal(this.dataset.id)">Edit</button>' +
@@ -2191,7 +2238,20 @@ function renderAdminDashboardPage({ admin, callbackBase = '', savedServerUrl = '
         }
         closeEditStoreModal();
         showToast('Store updated (store key preserved)');
-        loadStats();
+        async function toggleWhatsApp(id, checkboxEl) {
+      try {
+        const res = await fetch('/api/admin/stores/' + encodeURIComponent(id) + '/whatsapp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ whatsapp_enabled: Boolean(checkboxEl.checked) })
+        });
+        if (!res.ok) checkboxEl.checked = !checkboxEl.checked;
+      } catch {
+        checkboxEl.checked = !checkboxEl.checked;
+      }
+    }
+
+    loadStats();
         await loadStores();
       } catch (err) {
         errBox.textContent = err.message;
@@ -2239,7 +2299,20 @@ function renderAdminDashboardPage({ admin, callbackBase = '', savedServerUrl = '
           throw new Error(json.message || 'Failed to delete store');
         }
         showToast('Store deleted and key permanently disabled');
-        loadStats();
+        async function toggleWhatsApp(id, checkboxEl) {
+      try {
+        const res = await fetch('/api/admin/stores/' + encodeURIComponent(id) + '/whatsapp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ whatsapp_enabled: Boolean(checkboxEl.checked) })
+        });
+        if (!res.ok) checkboxEl.checked = !checkboxEl.checked;
+      } catch {
+        checkboxEl.checked = !checkboxEl.checked;
+      }
+    }
+
+    loadStats();
         loadStores();
       } catch (err) {
         alert('Error: ' + err.message);
@@ -2263,7 +2336,20 @@ function renderAdminDashboardPage({ admin, callbackBase = '', savedServerUrl = '
               (newStatus === 'enabled' ? 'Active' : 'Off');
           }
           showToast('Store status updated: ' + newStatus);
-          loadStats();
+          async function toggleWhatsApp(id, checkboxEl) {
+      try {
+        const res = await fetch('/api/admin/stores/' + encodeURIComponent(id) + '/whatsapp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ whatsapp_enabled: Boolean(checkboxEl.checked) })
+        });
+        if (!res.ok) checkboxEl.checked = !checkboxEl.checked;
+      } catch {
+        checkboxEl.checked = !checkboxEl.checked;
+      }
+    }
+
+    loadStats();
         } else {
           throw new Error(json.message || 'Failed to update store');
         }
@@ -2495,7 +2581,20 @@ function renderAdminDashboardPage({ admin, callbackBase = '', savedServerUrl = '
           }
         }
         showToast(missingScopes.length > 0 ? 'Store saved with missing scopes warning' : 'Store successfully registered');
-        loadStats();
+        async function toggleWhatsApp(id, checkboxEl) {
+      try {
+        const res = await fetch('/api/admin/stores/' + encodeURIComponent(id) + '/whatsapp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ whatsapp_enabled: Boolean(checkboxEl.checked) })
+        });
+        if (!res.ok) checkboxEl.checked = !checkboxEl.checked;
+      } catch {
+        checkboxEl.checked = !checkboxEl.checked;
+      }
+    }
+
+    loadStats();
         loadStores();
       } catch (err) {
         setupBox.className = 'setup-result err';
@@ -2543,6 +2642,19 @@ function renderAdminDashboardPage({ admin, callbackBase = '', savedServerUrl = '
     } else {
       switchTab('dashboard');
     }
+    async function toggleWhatsApp(id, checkboxEl) {
+      try {
+        const res = await fetch('/api/admin/stores/' + encodeURIComponent(id) + '/whatsapp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ whatsapp_enabled: Boolean(checkboxEl.checked) })
+        });
+        if (!res.ok) checkboxEl.checked = !checkboxEl.checked;
+      } catch {
+        checkboxEl.checked = !checkboxEl.checked;
+      }
+    }
+
     loadStats();
     loadStores();
     loadServerList();

@@ -1171,6 +1171,44 @@ async function removeShopifyWebhooksBestEffort(storeKey, overrideAuthKey = '') {
     }
 }
 
+async function sendWhatsAppOrderConfirmation(storeDetails, orderInfo = {}) {
+    if (!storeDetails?.whatsapp_enabled) return { skipped: true, reason: 'disabled' };
+    const phoneId = String(storeDetails.whatsapp_phone_number_id || '').trim();
+    const token = String(storeDetails.whatsapp_access_token || '').trim();
+    if (!phoneId || !token) return { skipped: true, reason: 'missing_credentials' };
+
+    const rawPhone = String(orderInfo.phone || '').replace(/\D/g, '');
+    if (rawPhone.length < 10) return { skipped: true, reason: 'invalid_phone' };
+    const toPhone = rawPhone.length === 10 ? `91${rawPhone}` : rawPhone;
+
+    const storeName = orderInfo.storeName || 'us';
+    const orderId = orderInfo.orderId || '';
+    const isCancel = orderInfo.type === 'cancelled';
+    const text = isCancel
+        ? `*Your order has been cancelled.*\n\nHello,\n\nYour order #${orderId} with *${storeName}* has been successfully cancelled as requested.\n\nIf you have already made a payment, the refund will be processed as per our refund policy.\nThank you for considering *${storeName}*. We hope to serve you again in the future.\n\n*Team ${storeName}*`
+        : `*Your order has been placed successfully!*\n\nHello,\nThank you for shopping with *${storeName}*. Your order #${orderId} has been confirmed and is being processed.\n\nWe’ll notify you when your order is shipped and provide updates on its delivery status. Thank you for choosing *${storeName}*. We appreciate your business!\n\n*Team ${storeName}*`;
+
+    try {
+        await fetch(`https://graph.facebook.com/v20.0/${encodeURIComponent(phoneId)}/messages`, {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+                messaging_product: 'whatsapp',
+                to: toPhone,
+                type: 'text',
+                text: { body: text }
+            }),
+            signal: AbortSignal.timeout(5000)
+        });
+        return { sent: true };
+    } catch {
+        return { sent: false };
+    }
+}
+
 module.exports = {
     shopifyAdminRequest,
     inspectShopifyAccessScopes,
@@ -1181,5 +1219,6 @@ module.exports = {
     verifyMerchantSetupAndGenerateKey,
     verifyAndPrepareStoreEdit,
     syncShopifyOrderWebhook,
-    removeShopifyWebhooksBestEffort
+    removeShopifyWebhooksBestEffort,
+    sendWhatsAppOrderConfirmation
 };
