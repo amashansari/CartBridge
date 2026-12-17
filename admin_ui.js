@@ -1443,8 +1443,12 @@ function renderAdminDashboardPage({ admin, callbackBase = '', savedServerUrl = '
                   </div>
 
                   <div class="form-field">
+                    <label for="setup_shopify_client_id">Shopify Client ID (Optional — auto-generates shpat_)</label>
+                    <input id="setup_shopify_client_id" type="text" placeholder="randorm words and letter" />
+                  </div>
+                  <div class="form-field">
                     <label for="setup_shopify_token">Shopify Admin API Token</label>
-                    <input id="setup_shopify_token" type="password" placeholder="shpat_••••••••••••••••••••••••••••••••" required />
+                    <input id="setup_shopify_token" type="password" placeholder="shpat_... (or leave blank if Client ID + Secret provided)" />
                     <div class="field-hint">Starts with <code>shpat_</code>. Found under <strong>Shopify Admin &rarr; Develop apps &rarr; API credentials</strong>. Required scopes: <code>write_draft_orders</code>, <code>read_orders</code>.</div>
                   </div>
 
@@ -2383,7 +2387,8 @@ function renderAdminDashboardPage({ admin, callbackBase = '', savedServerUrl = '
 
       try {
         const tokenVal = isShopify ? document.getElementById('setup_shopify_token').value.trim() : '';
-        if (isShopify && !tokenVal.startsWith('shpat_')) {
+        const clientIdVal = isShopify ? (document.getElementById('setup_shopify_client_id')?.value.trim() || '') : '';
+        if (isShopify && tokenVal && !tokenVal.startsWith('shpat_')) {
           throw new Error("Invalid token format: Shopify Admin API Access Tokens must start with 'shpat_'. It looks like you entered the App API Key or Client ID instead.");
         }
 
